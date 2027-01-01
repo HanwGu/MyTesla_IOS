@@ -1,0 +1,50 @@
+name: Sync upstream to master and custom
+
+on:
+  schedule:
+    - cron: "*/30 * * * *"
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: upstream-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout custom
+        uses: actions/checkout@v4
+        with:
+          ref: custom
+          fetch-depth: 0
+          persist-credentials: false
+          ssh-key: ${{ secrets.MASTER_SYNC_DEPLOY_KEY }}
+
+      - name: Mirror upstream main to master, then merge master into custom
+        shell: bash
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          # master is protected by a ruleset; the deploy key is the only bypass actor.
+          git remote set-url origin git@github.com:HanwGu/MyTesla_IOS.git
+          git remote add upstream https://github.com/mews-se/evlog-ios.git
+          git fetch upstream main
+
+          # master must always point at the exact upstream/main commit.
+          git branch -f master upstream/main
+          git push --force origin master
+
+          # Normal three-way merge. Never resolve conflicts implicitly in CI:
+          # master is already in sync, so a conflict stops here for a human to
+          # resolve locally and push custom.
+          git checkout custom
+          if ! git merge --no-edit master; then
+            echo "::error::Merging master into custom has conflicts. master is in sync; resolve the conflict locally and push custom."
+            git merge --abort || true
+            exit 1
+          fi
+          git push origin custom

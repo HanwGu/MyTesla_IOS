@@ -4,6 +4,11 @@
 ![SwiftUI](https://img.shields.io/badge/SwiftUI-F05138?logo=swift&logoColor=white)
 [![license](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
+> **Fork notice:** This repository is a downstream fork of [mews-se/evlog-ios](https://github.com/mews-se/evlog-ios),
+> an iPhone client for [TeslaMate](https://github.com/teslamate-org/teslamate) and
+> [teslamateapi](https://github.com/tobiasehlert/teslamateapi). `master` is a read-only mirror of
+> upstream `main`, `custom` holds this fork's customizations, and `dev` is used for new features.
+
 A native iPhone client for your own [TeslaMate](https://github.com/teslamate-org/teslamate) server:
 drives, charges, statistics and battery health, in an interface built for the phone rather than a
 dashboard squeezed onto a small screen.
