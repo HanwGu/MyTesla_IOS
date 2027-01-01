@@ -54,15 +54,12 @@ struct StatsView: View {
     @State private var error: String?
     @State private var partialFailure = false
     @State private var loadedKey: String?
+    @State private var buckets: [StatBucket] = []
+    @State private var customTotal = StatBucket(period: .now)
 
     // changing server, car or Tessie key in settings should invalidate the tab's
     // cache — a newly entered key otherwise stayed hidden until a pull to refresh
     private var loadKey: String { "\(api.baseURL)|\(carID)|\(tessieToken)" }
-
-    private var buckets: [StatBucket] {
-        StatBucket.build(drives: drives, charges: charges, tessieCosts: tessieCosts, stillPlugged: stillPlugged,
-                         component: granularity.component)
-    }
 
     // whole days: from the start of the first to midnight after the last
     private var customSpan: DateInterval {
@@ -72,10 +69,17 @@ struct StatsView: View {
         return DateInterval(start: start, end: calendar.date(byAdding: .day, value: 1, to: last) ?? last)
     }
 
-    private var customTotal: StatBucket {
-        let days = StatBucket.build(drives: drives, charges: charges, tessieCosts: tessieCosts,
-                                    stillPlugged: stillPlugged, component: .day, within: customSpan)
-        return StatBucket.sum(days, period: customSpan.start)
+    // StatBucket.build sorts and stitches every charge; recompute only when its
+    // inputs change instead of on every SwiftUI body evaluation
+    private func rebuildStats() {
+        if granularity == .custom {
+            let days = StatBucket.build(drives: drives, charges: charges, tessieCosts: tessieCosts,
+                                        stillPlugged: stillPlugged, component: .day, within: customSpan)
+            customTotal = StatBucket.sum(days, period: customSpan.start)
+        } else {
+            buckets = StatBucket.build(drives: drives, charges: charges, tessieCosts: tessieCosts,
+                                       stillPlugged: stillPlugged, component: granularity.component)
+        }
     }
 
     var body: some View {
@@ -188,6 +192,9 @@ struct StatsView: View {
                 await load()
             }
             .task(id: loadKey) { if loadedKey != loadKey { await load() } }
+            .onChange(of: granularity) { _, _ in rebuildStats() }
+            .onChange(of: customFrom) { _, _ in rebuildStats() }
+            .onChange(of: customTo) { _, _ in rebuildStats() }
         }
     }
 
@@ -215,6 +222,7 @@ struct StatsView: View {
         heaterCharges = (try? await hc) ?? []
         stillPlugged = (try? await p) ?? []
         tessieCosts = await TessieCosts.load(api: api, carID: carID, token: tessieToken, for: charges)
+        rebuildStats()
     }
 }
 

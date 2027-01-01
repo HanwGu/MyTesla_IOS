@@ -11,6 +11,7 @@ struct SettingsView: View {
     @AppStorage(Pref.temperatureUnit.key) private var temperatureUnit = Pref.temperatureUnit.value
     @AppStorage(Pref.currency.key) private var currency = Pref.currency.value
     @AppStorage(Pref.demoMode.key) private var demoMode = Pref.demoMode.value
+    @AppStorage(Pref.requestTimeout.key) private var requestTimeout = Pref.requestTimeout.value
 
     @FocusState private var editing: Bool
 
@@ -95,6 +96,18 @@ struct SettingsView: View {
                     Text(verbatim: "TeslaMate")
                 } footer: {
                     Text("Used for editing charge costs.")
+                }
+
+                Section {
+                    Picker("Request timeout", selection: $requestTimeout) {
+                        ForEach(Pref.requestTimeoutChoices, id: \.self) { seconds in
+                            Text(verbatim: "\(seconds) s").tag(seconds)
+                        }
+                    }
+                } header: {
+                    Text(verbatim: "Connection")
+                } footer: {
+                    Text("How long to wait for TeslaMate API and Grafana. Raise this on a slow or emulated server; 60 seconds is the default.")
                 }
 
                 if cars.count > 1 {

@@ -21,13 +21,26 @@ enum APIError: LocalizedError {
     }
 }
 
-// a mistyped LAN address should fail in seconds, not sit on the system's full sixty
+// every request carries the timeout chosen in Settings; the session only keeps a
+// generous ceiling so the configured value is never capped by the configuration
 enum Net {
     static let session: URLSession = {
         let config = URLSessionConfiguration.default
-        config.timeoutIntervalForRequest = 15
+        config.timeoutIntervalForRequest = 600
         return URLSession(configuration: config)
     }()
+
+    // stored in Settings; 60 seconds until the user changes it
+    static var timeout: TimeInterval {
+        let seconds = UserDefaults.standard.integer(forKey: Pref.requestTimeout.key)
+        return TimeInterval(seconds > 0 ? seconds : Pref.requestTimeout.value)
+    }
+
+    static func request(_ url: URL) -> URLRequest {
+        var request = URLRequest(url: url)
+        request.timeoutInterval = timeout
+        return request
+    }
 }
 
 // away from the network the server lives on, every request waits out its timeout
@@ -42,7 +55,10 @@ final class ServerCheck {
         if let answer = answers[root] { return await answer.value }
         let answer = Task { await Self.ping(root) }
         answers[root] = answer
-        return await answer.value
+        let ok = await answer.value
+        // a failed probe is often just a slow server; let the next request try again
+        if !ok { answers[root] = nil }
+        return ok
     }
 
     func forget() {
@@ -52,8 +68,7 @@ final class ServerCheck {
     // any answer at all means the server is there - Grafana has no /api/ping and says 404
     private nonisolated static func ping(_ root: String) async -> Bool {
         guard let url = URL(string: root + "/api/ping") else { return true }
-        var request = URLRequest(url: url)
-        request.timeoutInterval = 3
+        let request = Net.request(url)
         do {
             _ = try await Net.session.data(for: request)
             return true
@@ -82,7 +97,7 @@ struct APIClient {
         if root.isEmpty { throw APIError.noServer }
         guard let url = URL(string: root + path) else { throw APIError.badURL }
         guard await ServerCheck.shared.reachable(root) else { throw APIError.unreachable }
-        let (data, response) = try await Net.session.data(from: url)
+        let (data, response) = try await Net.session.data(for: Net.request(url))
         if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
             throw APIError.http(http.statusCode)
         }

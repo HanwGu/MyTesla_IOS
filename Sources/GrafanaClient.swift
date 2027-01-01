@@ -10,6 +10,7 @@ struct TrackPoint {
 struct GrafanaClient {
     let baseURL: String
     var demo: Bool = Demo.isActive
+    private static let decoder = JSONDecoder()
 
     private var root: String {
         baseURL.trimmingCharacters(in: CharacterSet(charactersIn: "/").union(.whitespacesAndNewlines))
@@ -29,6 +30,7 @@ struct GrafanaClient {
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.timeoutInterval = Net.timeout
         request.httpBody = try JSONSerialization.data(withJSONObject: [
             "queries": [["refId": "A", "datasource": ["uid": uid], "rawSql": sql, "format": "table"]],
         ])
@@ -57,7 +59,7 @@ struct GrafanaClient {
         where car_id = \(carID) and \(condition) \
         and mod(floor(extract(epoch from date))::bigint, \(sampleSeconds)) = 0 order by date
         """
-        let decoded = try await JSONDecoder().decode(DSResponse.self, from: query(sql))
+        let decoded = try await Self.decoder.decode(DSResponse.self, from: query(sql))
         guard let values = decoded.results["A"]?.frames.first?.data.values, values.count >= 3 else { return [] }
 
         let count = values.map(\.count).min() ?? 0
@@ -78,7 +80,7 @@ struct GrafanaClient {
 
     // column-wise text answer - callers cast to text in the SQL
     func textColumns(_ sql: String) async throws -> [[String?]] {
-        let decoded = try await JSONDecoder().decode(DSTextResponse.self, from: query(sql))
+        let decoded = try await Self.decoder.decode(DSTextResponse.self, from: query(sql))
         return decoded.results["A"]?.frames.first?.data.values ?? []
     }
 
@@ -89,13 +91,39 @@ struct GrafanaClient {
 
     private func datasourceUID() async throws -> String {
         let url = try endpoint("/api/datasources")
-        let (data, response) = try await Net.session.data(from: url)
-        try Self.checkStatus(response)
-        let sources = try JSONDecoder().decode([Datasource].self, from: data)
-        guard let uid = sources.first(where: { $0.type.contains("postgres") })?.uid else {
-            throw APIError.http(404)
+        return try await DatasourceCache.shared.uid(for: root) {
+            let (data, response) = try await Net.session.data(for: Net.request(url))
+            try Self.checkStatus(response)
+            let sources = try JSONDecoder().decode([Datasource].self, from: data)
+            guard let uid = sources.first(where: { $0.type.contains("postgres") })?.uid else {
+                throw APIError.http(404)
+            }
+            return uid
         }
-        return uid
+    }
+}
+
+// the datasource uid is the same for every query; caching it (and coalescing the
+// first lookup) avoids one extra round trip per Grafana query on a slow server
+private actor DatasourceCache {
+    static let shared = DatasourceCache()
+    private var cached: [String: String] = [:]
+    private var running: [String: Task<String, Error>] = [:]
+
+    func uid(for root: String, fetch: @escaping @Sendable () async throws -> String) async throws -> String {
+        if let uid = cached[root] { return uid }
+        if let task = running[root] { return try await task.value }
+        let task = Task { try await fetch() }
+        running[root] = task
+        do {
+            let uid = try await task.value
+            cached[root] = uid
+            running[root] = nil
+            return uid
+        } catch {
+            running[root] = nil
+            throw error
+        }
     }
 }
 
