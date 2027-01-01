@@ -21,10 +21,18 @@ enum APIError: LocalizedError {
     }
 }
 
-// every request carries the timeout chosen in Settings; the session only keeps a
-// generous ceiling so the configured value is never capped by the configuration
+// a mistyped LAN address should fail in seconds, not sit on the system's full sixty -
+// this session stays for the optional third-party clients that keep their old timeout
 enum Net {
     static let session: URLSession = {
+        let config = URLSessionConfiguration.default
+        config.timeoutIntervalForRequest = 15
+        return URLSession(configuration: config)
+    }()
+
+    // TeslaMate API, Grafana and the reachability probe. Every request carries the
+    // timeout chosen in Settings, so the session keeps a generous ceiling.
+    static let serverSession: URLSession = {
         let config = URLSessionConfiguration.default
         config.timeoutIntervalForRequest = 600
         return URLSession(configuration: config)
@@ -70,7 +78,7 @@ final class ServerCheck {
         guard let url = URL(string: root + "/api/ping") else { return true }
         let request = Net.request(url)
         do {
-            _ = try await Net.session.data(for: request)
+            _ = try await Net.serverSession.data(for: request)
             return true
         } catch {
             return false
@@ -97,7 +105,7 @@ struct APIClient {
         if root.isEmpty { throw APIError.noServer }
         guard let url = URL(string: root + path) else { throw APIError.badURL }
         guard await ServerCheck.shared.reachable(root) else { throw APIError.unreachable }
-        let (data, response) = try await Net.session.data(for: Net.request(url))
+        let (data, response) = try await Net.serverSession.data(for: Net.request(url))
         if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
             throw APIError.http(http.statusCode)
         }

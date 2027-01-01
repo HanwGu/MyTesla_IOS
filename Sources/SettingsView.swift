@@ -220,6 +220,7 @@ struct SettingsView: View {
 
     private func testGrafana() async {
         do {
+            await GrafanaClient.invalidateDatasourceCache(for: grafanaURL)
             try await GrafanaClient(baseURL: grafanaURL, demo: false).test()
             grafanaResult = String(localized: "✓ Connected – Grafana can read the TeslaMate database")
         } catch {

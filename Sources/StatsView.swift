@@ -203,8 +203,8 @@ struct StatsView: View {
         async let d = api.drives(carID: carID)
         async let c = api.charges(carID: carID)
         var failure: String?
-        do { drives = try await d } catch { failure = error.localizedDescription }
-        do { charges = try await c } catch { failure = failure ?? error.localizedDescription }
+        do { drives = try await d; rebuildStats() } catch { failure = error.localizedDescription }
+        do { charges = try await c; rebuildStats() } catch { failure = failure ?? error.localizedDescription }
         if drives.isEmpty && charges.isEmpty {
             error = failure
             partialFailure = false
@@ -223,6 +223,7 @@ struct StatsView: View {
         heaterDrives = (try? await h) ?? []
         heaterCharges = (try? await hc) ?? []
         stillPlugged = (try? await p) ?? []
+        rebuildStats()
         tessieCosts = await TessieCosts.load(api: api, carID: carID, token: tessieToken, for: charges)
         rebuildStats()
     }

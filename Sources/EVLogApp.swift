@@ -34,8 +34,8 @@ enum Pref {
     static let timelinePeriod = (key: "timelinePeriod", value: TimelinePeriod.month.rawValue)
     static let demoMode = (key: "demoMode", value: false)
     static let visitedMapStyle = (key: "visitedMapStyle", value: VisitedView.MapStylePick.standard.rawValue)
-    // how long any TeslaMate API, Grafana or Tessie request may wait; the old
-    // session-wide 15 s was too short for a slow or emulated server
+    // how long a TeslaMate API or Grafana request may wait; the old 15 s was too
+    // short for a slow or emulated server
     static let requestTimeout = (key: "requestTimeout", value: 60)
     static let requestTimeoutChoices = [15, 30, 60, 120, 180, 300, 600]
 

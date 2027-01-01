@@ -34,7 +34,7 @@ struct GrafanaClient {
         request.httpBody = try JSONSerialization.data(withJSONObject: [
             "queries": [["refId": "A", "datasource": ["uid": uid], "rawSql": sql, "format": "table"]],
         ])
-        let (data, response) = try await Net.session.data(for: request)
+        let (data, response) = try await Net.serverSession.data(for: request)
         try Self.checkStatus(response)
         return data
     }
@@ -49,6 +49,12 @@ struct GrafanaClient {
     // takes the same path as every query, so a pass means the views will get their data
     func test() async throws {
         _ = try await scalarText("select count(*)::text from cars")
+    }
+
+    // Settings' Test connection and URL edits should not wait for the cached UID to age out
+    static func invalidateDatasourceCache(for baseURL: String) async {
+        let root = baseURL.trimmingCharacters(in: CharacterSet(charactersIn: "/").union(.whitespacesAndNewlines))
+        await DatasourceCache.shared.invalidate(root)
     }
 
     func positions(carID: Int, condition: String, sampleSeconds: Int) async throws -> [TrackPoint] {
@@ -92,7 +98,7 @@ struct GrafanaClient {
     private func datasourceUID() async throws -> String {
         let url = try endpoint("/api/datasources")
         return try await DatasourceCache.shared.uid(for: root) {
-            let (data, response) = try await Net.session.data(for: Net.request(url))
+            let (data, response) = try await Net.serverSession.data(for: Net.request(url))
             try Self.checkStatus(response)
             let sources = try JSONDecoder().decode([Datasource].self, from: data)
             guard let uid = sources.first(where: { $0.type.contains("postgres") })?.uid else {
@@ -106,24 +112,36 @@ struct GrafanaClient {
 // the datasource uid is the same for every query; caching it (and coalescing the
 // first lookup) avoids one extra round trip per Grafana query on a slow server
 private actor DatasourceCache {
+    private struct Entry {
+        let uid: String
+        let expires: Date
+    }
+
     static let shared = DatasourceCache()
-    private var cached: [String: String] = [:]
+    // datasource UIDs are stable, but a TTL bounds the stale window if Grafana is
+    // reprovisioned while the app stays running
+    private let ttl: TimeInterval = 300
+    private var cached: [String: Entry] = [:]
     private var running: [String: Task<String, Error>] = [:]
 
     func uid(for root: String, fetch: @escaping @Sendable () async throws -> String) async throws -> String {
-        if let uid = cached[root] { return uid }
+        if let entry = cached[root], entry.expires > Date() { return entry.uid }
         if let task = running[root] { return try await task.value }
         let task = Task { try await fetch() }
         running[root] = task
         do {
             let uid = try await task.value
-            cached[root] = uid
+            cached[root] = Entry(uid: uid, expires: Date().addingTimeInterval(ttl))
             running[root] = nil
             return uid
         } catch {
             running[root] = nil
             throw error
         }
+    }
+
+    func invalidate(_ root: String) {
+        cached[root] = nil
     }
 }
 
