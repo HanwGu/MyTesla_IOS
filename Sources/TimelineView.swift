@@ -292,12 +292,12 @@ struct TimelineView: View {
             let loadedEfficiency = (try? await loadedCars)?.first { $0.carId == carID }?.carDetails?.efficiency
             guard generation == loadGeneration, key == loadKey, !Task.isCancelled else { return }
             efficiency = loadedEfficiency
-            let loadedUpdates = ((try? await loadedUpdates) ?? []).filter { update in
+            let filteredUpdates = ((try? await loadedUpdates) ?? []).filter { update in
                 guard let start = update.startDate else { return false }
                 return since.map { start >= $0 } ?? true
             }
             guard generation == loadGeneration, key == loadKey, !Task.isCancelled else { return }
-            updates = loadedUpdates
+            updates = filteredUpdates
             await rebuild()
             guard generation == loadGeneration, key == loadKey, !Task.isCancelled else { return }
             error = nil
