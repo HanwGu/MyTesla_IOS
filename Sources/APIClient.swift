@@ -158,7 +158,16 @@ struct APIClient {
             } catch {
                 lastError = error
                 failures += 1
-                if failures >= 3 || error is URLError { break }
+                // a slow host drops pages to timeouts and resets; those are worth
+                // another try, while a cancelled or otherwise failed URL stops the run
+                let transient: Bool
+                if let urlError = error as? URLError {
+                    transient = [URLError.Code.timedOut, .cannotConnectToHost,
+                                 .networkConnectionLost, .notConnectedToInternet].contains(urlError.code)
+                } else {
+                    transient = false
+                }
+                if failures >= 3 || (error is URLError && !transient) { break }
             }
             page += 1
         }

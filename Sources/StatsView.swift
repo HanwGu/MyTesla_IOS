@@ -213,8 +213,6 @@ struct StatsView: View {
             partialFailure = failure != nil
         }
         loadedKey = loadKey
-        // show the API data straight away; the Grafana answers only refine the buckets
-        rebuildStats()
         // the Grafana queries wait for the pages: they read the same database, and on a
         // slow host the heater scan held the drive pages past their timeout
         async let h = GrafanaClient(baseURL: grafanaURL).heaterDrives(carID: carID)
