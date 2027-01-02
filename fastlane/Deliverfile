@@ -1,4 +1,4 @@
-app_identifier "se.mews.EVLog"
+app_identifier "com.hanwgu.EVLog"
 
 # The screenshots carry real drive data, so they live in the gitignored folder.
 screenshots_path "./screenshots/appstore"

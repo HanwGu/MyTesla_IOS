@@ -1,6 +1,6 @@
 name: EVLog
 options:
-  bundleIdPrefix: se.mews
+  bundleIdPrefix: com.hanwgu
   deploymentTarget:
     iOS: "18.0"
   createIntermediateGroups: true
