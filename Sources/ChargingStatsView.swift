@@ -5,6 +5,7 @@ struct ChargingStatsView: View {
     let drives: [Drive]
     var tessieCosts: [Int: Double] = [:]
     var stillPlugged: Set<Int> = []
+    var dataVersion: Int = 0
 
     // the counts go by charges joined the way the timeline joins them, so a day on the
     // cable is one charge here too. sums come out the same from either list
@@ -13,7 +14,7 @@ struct ChargingStatsView: View {
     @State private var preparedKey: String? = nil
 
     private var prepareKey: String {
-        "\(ContentKey.charges(charges))|\(ContentKey.drives(drives))|\(ContentKey.ids(stillPlugged))"
+        "\(dataVersion)"
     }
 
     private func cost(of charge: Charge) -> Double {
@@ -219,6 +220,7 @@ struct PlaceChargesView: View {
     var tessieCosts: [Int: Double] = [:]
     var heaterCharges: Set<Int> = []
     var stillPlugged: Set<Int> = []
+    var dataVersion: Int = 0
 
     // the same filter the ranking was built from, joined the way the timeline joins
     @State private var groups: [ChargeGroup] = []
@@ -227,7 +229,7 @@ struct PlaceChargesView: View {
     @State private var preparedKey: String? = nil
 
     private var prepareKey: String {
-        "\(name)|\(ContentKey.charges(charges))|\(ContentKey.drives(drives))|\(ContentKey.ids(stillPlugged))"
+        "\(name)|\(dataVersion)"
     }
 
     private func prepare() async {

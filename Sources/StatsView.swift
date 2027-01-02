@@ -66,6 +66,7 @@ struct StatsView: View {
     @State private var partialFailure = false
     @State private var loadedKey: String?
     @State private var loadGeneration = 0
+    @State private var dataVersion = 0
     @State private var buckets: [StatBucket] = []
     @State private var customTotal = StatBucket(period: .now)
     @State private var statsGeneration = 0
@@ -185,23 +186,24 @@ struct StatsView: View {
                 case let .period(period, granularity):
                     PeriodDetailView(period: period, granularity: granularity,
                                      drives: drives, charges: charges, tessieCosts: tessieCosts,
-                                     stillPlugged: stillPlugged)
+                                     stillPlugged: stillPlugged, dataVersion: dataVersion)
                 case let .span(start, end):
                     PeriodDetailView(span: DateInterval(start: start, end: end),
                                      drives: drives, charges: charges, tessieCosts: tessieCosts,
-                                     stillPlugged: stillPlugged)
+                                     stillPlugged: stillPlugged, dataVersion: dataVersion)
                 case let .day(day):
                     DayDrivesView(day: day, drives: drives, heaterDrives: heaterDrives)
                 case .charging:
                     ChargingStatsView(charges: charges, drives: drives, tessieCosts: tessieCosts,
-                                      stillPlugged: stillPlugged)
+                                      stillPlugged: stillPlugged, dataVersion: dataVersion)
                 case .temperature:
                     TempConsumptionView(drives: drives)
                 case .speed:
                     SpeedConsumptionView(drives: drives)
                 case .records:
                     RecordsView(drives: drives, charges: charges, carID: carID,
-                                tessieCosts: tessieCosts, stillPlugged: stillPlugged)
+                                tessieCosts: tessieCosts, stillPlugged: stillPlugged,
+                                dataVersion: dataVersion)
                 case .destinations:
                     DestinationsView(drives: drives, heaterDrives: heaterDrives)
                 case let .destination(name):
@@ -209,7 +211,7 @@ struct StatsView: View {
                 case let .place(name):
                     PlaceChargesView(name: name, charges: charges, drives: drives,
                                      tessieCosts: tessieCosts, heaterCharges: heaterCharges,
-                                     stillPlugged: stillPlugged)
+                                     stillPlugged: stillPlugged, dataVersion: dataVersion)
                 }
             }
             .navigationDestination(for: DetailRoute.self) { route in
@@ -242,6 +244,7 @@ struct StatsView: View {
             let loaded = try await d
             guard generation == loadGeneration, key == loadKey, !Task.isCancelled else { return }
             drives = loaded
+            dataVersion &+= 1
             await rebuildStats()
             guard generation == loadGeneration, key == loadKey, !Task.isCancelled else { return }
         } catch {
@@ -252,6 +255,7 @@ struct StatsView: View {
             let loaded = try await c
             guard generation == loadGeneration, key == loadKey, !Task.isCancelled else { return }
             charges = loaded
+            dataVersion &+= 1
             await rebuildStats()
             guard generation == loadGeneration, key == loadKey, !Task.isCancelled else { return }
         } catch {
@@ -280,11 +284,13 @@ struct StatsView: View {
         heaterDrives = loadedHeaters ?? []
         heaterCharges = loadedHeatedCharges ?? []
         stillPlugged = loadedPlugged ?? []
+        dataVersion &+= 1
         await rebuildStats()
         guard generation == loadGeneration, key == loadKey, !Task.isCancelled else { return }
         let loadedCosts = await TessieCosts.load(api: api, carID: carID, token: tessieToken, for: charges)
         guard generation == loadGeneration, key == loadKey, !Task.isCancelled else { return }
         tessieCosts = loadedCosts
+        dataVersion &+= 1
         await rebuildStats()
         guard generation == loadGeneration, key == loadKey, !Task.isCancelled else { return }
         loadedKey = key
@@ -450,6 +456,9 @@ struct PeriodDetailView: View {
     let charges: [Charge]
     let tessieCosts: [Int: Double]
     var stillPlugged: Set<Int> = []
+    // bumped by the loader whenever drives/charges/costs/stillPlugged change, so the
+    // body only reads an integer instead of hashing the whole history every render
+    var dataVersion: Int = 0
     // the calendar unit the period is one of, nil for a picked span
     var unit: Calendar.Component?
 
@@ -460,12 +469,12 @@ struct PeriodDetailView: View {
     @State private var preparedKey: String? = nil
 
     private var prepareKey: String {
-        "\(interval?.start.timeIntervalSince1970 ?? 0)|\(interval?.duration ?? 0)|\(ContentKey.drives(drives))|\(ContentKey.charges(charges))|\(ContentKey.costs(tessieCosts))|\(ContentKey.ids(stillPlugged))"
+        "\(interval?.start.timeIntervalSince1970 ?? 0)|\(interval?.duration ?? 0)|\(dataVersion)"
     }
 
     init(interval: DateInterval?, title: String, finer: Calendar.Component,
          drives: [Drive], charges: [Charge], tessieCosts: [Int: Double],
-         stillPlugged: Set<Int> = [], unit: Calendar.Component? = nil) {
+         stillPlugged: Set<Int> = [], dataVersion: Int = 0, unit: Calendar.Component? = nil) {
         self.interval = interval
         self.title = title
         self.finer = finer
@@ -473,6 +482,7 @@ struct PeriodDetailView: View {
         self.charges = charges
         self.tessieCosts = tessieCosts
         self.stillPlugged = stillPlugged
+        self.dataVersion = dataVersion
         self.unit = unit
     }
 
@@ -581,19 +591,21 @@ struct PeriodDetailView: View {
 
 extension PeriodDetailView {
     init(period: Date, granularity: StatsView.Granularity,
-         drives: [Drive], charges: [Charge], tessieCosts: [Int: Double], stillPlugged: Set<Int>) {
+         drives: [Drive], charges: [Charge], tessieCosts: [Int: Double], stillPlugged: Set<Int>,
+         dataVersion: Int = 0) {
         self.init(interval: Calendar.current.dateInterval(of: granularity.component, for: period),
                   title: PeriodTitle.text(period, granularity.component), finer: granularity.finer,
                   drives: drives, charges: charges, tessieCosts: tessieCosts, stillPlugged: stillPlugged,
-                  unit: granularity.component)
+                  dataVersion: dataVersion, unit: granularity.component)
     }
 
     // a picked span longer than two months reads better by month than as a wall of days
     init(span: DateInterval, drives: [Drive], charges: [Charge], tessieCosts: [Int: Double],
-         stillPlugged: Set<Int>) {
+         stillPlugged: Set<Int>, dataVersion: Int = 0) {
         let twoMonths = Calendar.current.date(byAdding: .month, value: 2, to: span.start) ?? span.end
         self.init(interval: span, title: PeriodTitle.span(span), finer: span.end > twoMonths ? .month : .day,
-                  drives: drives, charges: charges, tessieCosts: tessieCosts, stillPlugged: stillPlugged)
+                  drives: drives, charges: charges, tessieCosts: tessieCosts, stillPlugged: stillPlugged,
+                  dataVersion: dataVersion)
     }
 }
 

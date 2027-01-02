@@ -28,6 +28,7 @@ struct RecordsView: View {
     let carID: Int
     var tessieCosts: [Int: Double] = [:]
     var stillPlugged: Set<Int> = []
+    var dataVersion: Int = 0
 
     @AppStorage(Pref.grafana.key) private var grafanaURL = Pref.grafana.value
     @State private var year: Int?
@@ -39,7 +40,7 @@ struct RecordsView: View {
     @State private var computedKey: String? = nil
 
     private var recomputeKey: String {
-        "\(ContentKey.drives(drives))|\(ContentKey.charges(charges))|\(ContentKey.ids(stillPlugged))|\(ContentKey.costs(tessieCosts))|\(year.map { String($0) } ?? "all")"
+        "\(dataVersion)|\(year.map { String($0) } ?? "all")"
     }
 
     private nonisolated static func route(_ drive: Drive) -> String {
@@ -217,9 +218,6 @@ struct RecordsView: View {
             let newPeak = await fetchedPeak
             guard !Task.isCancelled, key == recomputeKey, let newPeak, newPeak != currentPeak else { return }
             peakPower = newPeak
-            // the first pass already recorded computedKey; clear it so a cancelled
-            // second pass still gets retried on re-entry and fills in Fastest charge
-            computedKey = nil
             await recompute(key: key, peakPower: newPeak)
         }
     }
@@ -255,7 +253,9 @@ struct RecordsView: View {
         self.years = years
         drivingRecords = result.driving
         chargingRecords = result.charging
-        computedKey = key
+        // while peak power is still pending, leave computedKey unset: if the task is
+        // cancelled before Grafana answers, re-entering must run the second pass
+        if !peakPower.isEmpty { computedKey = key }
         prepared = true
     }
 
