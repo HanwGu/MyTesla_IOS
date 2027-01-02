@@ -2,6 +2,12 @@ name: Build iOS App (manual)
 
 on:
   workflow_dispatch:
+    inputs:
+      ref:
+        description: 'Branch, tag or SHA to build'
+        required: true
+        default: 'dev'
+        type: string
 
 permissions:
   contents: read
@@ -12,6 +18,8 @@ jobs:
 
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.ref }}
 
       - name: Install XcodeGen
         run: brew install xcodegen
