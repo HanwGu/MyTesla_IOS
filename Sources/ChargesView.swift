@@ -260,7 +260,7 @@ struct ChargeDetailView: View {
         }
         // the cabin draw is only visible through Grafana and the battery's temperature
         // through Tessie - additive, never blocking
-        async let temps = loadPackTemps()
+        async let temps = await loadPackTemps()
         if let group, let end = group.endDate {
             climateMinutes = try? await GrafanaClient(baseURL: grafanaURL)
                 .climateMinutes(carID: carID, from: group.startDate, to: end)

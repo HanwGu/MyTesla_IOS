@@ -255,13 +255,19 @@ struct TimelineView: View {
         loadGeneration += 1
         let generation = loadGeneration
         let key = loadKey
+        let keyChanged = key != loadedKey
         let since = period.start()
-        // switching period must not carry the previous period's Grafana marks into
-        // the new build; clear them before the first rebuild and refill after the pages
-        heaterDrives = []
-        heaterCharges = []
-        coldCharges = nil
-        stillPlugged = []
+        // switching period/server/car/token must not carry the previous Grafana marks
+        // into the new build; a same-key refresh keeps them until the fresh answers
+        // replace them, and a failed query clears them below
+        if keyChanged {
+            heaterDrives = []
+            heaterCharges = []
+            coldCharges = nil
+            stillPlugged = []
+        }
+        // clear while loading so a cancelled load still looks unloaded to .task(id:)
+        loadedKey = nil
         loadsInFlight += 1
         var counted = true
         func finishLoad() {
@@ -302,7 +308,8 @@ struct TimelineView: View {
         }
         guard generation == loadGeneration, key == loadKey, !Task.isCancelled else { return }
         finishLoad()
-        loadedKey = key
+        // loadedKey stays behind until Grafana and Tessie finish: a cancelled load must
+        // still look unloaded so re-entering the tab runs the whole load again
         // the Grafana queries wait for the pages: they read the same database, and on a
         // slow host the heater scan held the drive pages past their timeout. among
         // themselves they still run in parallel
@@ -328,6 +335,7 @@ struct TimelineView: View {
         let loadedCosts = await TessieCosts.load(api: api, carID: carID, token: tessieToken, for: charges)
         guard generation == loadGeneration, key == loadKey, !Task.isCancelled else { return }
         tessieCosts = loadedCosts
+        loadedKey = key
     }
 }
 

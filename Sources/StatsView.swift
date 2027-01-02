@@ -232,6 +232,8 @@ struct StatsView: View {
         loadGeneration += 1
         let generation = loadGeneration
         let key = loadKey
+        // clear while loading so a cancelled load still looks unloaded to .task(id:)
+        loadedKey = nil
         // an error in one fetch should not silently zero the other's columns
         async let d = api.drives(carID: carID)
         async let c = api.charges(carID: carID)
@@ -264,7 +266,8 @@ struct StatsView: View {
             error = nil
             partialFailure = failure != nil
         }
-        loadedKey = key
+        // loadedKey is set only after Grafana and Tessie finish below, so a cancelled
+        // load still triggers a reload when the view is entered again
         // the Grafana queries wait for the pages: they read the same database, and on a
         // slow host the heater scan held the drive pages past their timeout
         async let h = GrafanaClient(baseURL: grafanaURL).heaterDrives(carID: carID)
@@ -283,6 +286,8 @@ struct StatsView: View {
         guard generation == loadGeneration, key == loadKey, !Task.isCancelled else { return }
         tessieCosts = loadedCosts
         await rebuildStats()
+        guard generation == loadGeneration, key == loadKey, !Task.isCancelled else { return }
+        loadedKey = key
     }
 }
 

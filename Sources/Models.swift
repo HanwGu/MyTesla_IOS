@@ -634,30 +634,69 @@ func nearestSample<T>(_ items: [T], to date: Date, dateOf: (T) -> Date?) -> T? {
     return abs(beforeDate.timeIntervalSince(date)) <= abs(afterDate.timeIntervalSince(date)) ? before : after
 }
 
-// lightweight content keys for the views' off-main computations: a replaced or
-// appended history changes the ends and count even when the list size happens to match
+// stable content keys for the views' off-main computations: sorted by id so a
+// reordered list keeps its key, and covering every row so a still-updating latest
+// entry changes the key even when the list size and ends stay the same
 enum ContentKey {
+    private static func mix(_ hash: inout UInt64, _ value: UInt64) {
+        hash ^= value
+        hash = hash &* 1099511628211
+    }
+
+    private static func mix(_ hash: inout UInt64, _ value: Int) {
+        mix(&hash, UInt64(bitPattern: Int64(value)))
+    }
+
+    private static func mix(_ hash: inout UInt64, _ value: Double?) {
+        mix(&hash, (value ?? 0).bitPattern)
+    }
+
+    private static func mix(_ hash: inout UInt64, _ date: Date?) {
+        let ms = date.map { Int64(($0.timeIntervalSince1970 * 1000).rounded()) } ?? Int64.min
+        mix(&hash, UInt64(bitPattern: ms))
+    }
+
+    private static func finish(_ hash: UInt64, count: Int) -> String {
+        "\(count):\(String(hash, radix: 16))"
+    }
+
     static func drives(_ drives: [Drive]) -> String {
-        guard let first = drives.first, let last = drives.last else { return "0" }
-        return "\(drives.count):\(first.driveId):\(last.driveId):\(Int(first.startDate.timeIntervalSince1970)):\(Int(last.startDate.timeIntervalSince1970))"
+        var hash: UInt64 = 14695981039346656037
+        for drive in drives.sorted(by: { $0.driveId < $1.driveId }) {
+            mix(&hash, drive.driveId)
+            mix(&hash, drive.startDate)
+            mix(&hash, drive.endDate)
+            mix(&hash, drive.distance)
+            mix(&hash, drive.energyConsumedNet)
+        }
+        return finish(hash, count: drives.count)
     }
 
     static func charges(_ charges: [Charge]) -> String {
-        guard let first = charges.first, let last = charges.last else { return "0" }
-        return "\(charges.count):\(first.chargeId):\(last.chargeId):\(Int(first.startDate.timeIntervalSince1970)):\(Int(last.startDate.timeIntervalSince1970))"
+        var hash: UInt64 = 14695981039346656037
+        for charge in charges.sorted(by: { $0.chargeId < $1.chargeId }) {
+            mix(&hash, charge.chargeId)
+            mix(&hash, charge.startDate)
+            mix(&hash, charge.endDate)
+            mix(&hash, charge.chargeEnergyAdded)
+            mix(&hash, charge.chargeEnergyUsed)
+            mix(&hash, charge.cost)
+        }
+        return finish(hash, count: charges.count)
     }
 
     static func ids(_ ids: Set<Int>) -> String {
-        var hash = 0
-        for id in ids { hash = hash &* 31 &+ id }
-        return "\(ids.count):\(hash)"
+        var hash: UInt64 = 14695981039346656037
+        for id in ids.sorted() { mix(&hash, id) }
+        return finish(hash, count: ids.count)
     }
 
     static func costs(_ costs: [Int: Double]) -> String {
-        var hash = 0
-        for (id, value) in costs {
-            hash = hash &* 31 &+ id &+ Int(value.isFinite ? value.rounded() : 0)
+        var hash: UInt64 = 14695981039346656037
+        for key in costs.keys.sorted() {
+            mix(&hash, key)
+            mix(&hash, costs[key] ?? 0)
         }
-        return "\(costs.count):\(hash)"
+        return finish(hash, count: costs.count)
     }
 }

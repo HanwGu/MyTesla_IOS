@@ -39,7 +39,13 @@ struct DriveRow: View {
     }
 }
 
+private struct DriveCoordinate: Sendable {
+    let latitude: Double
+    let longitude: Double
+}
+
 private struct DriveComputation: Sendable {
+    let track: [DriveCoordinate]
     let scrubPoints: [DrivePoint]
     let series: [SpeedPoint]
     let elevation: [ElevationPoint]
@@ -152,12 +158,17 @@ struct DriveDetailView: View {
             // the derived figures scan or sort every point; build them once per load,
             // off the main thread, instead of on every body evaluation during scrubbing
             let computed = await Task.detached(priority: .userInitiated) { () -> DriveComputation in
+                let track = points.compactMap { p -> DriveCoordinate? in
+                    guard let lat = p.latitude, let lon = p.longitude else { return nil }
+                    return DriveCoordinate(latitude: lat, longitude: lon)
+                }
                 let scrubPoints = points
                     .filter { $0.date != nil && $0.latitude != nil && $0.longitude != nil }
                     .sorted { ($0.date ?? .distantPast) < ($1.date ?? .distantPast) }
                 let series = Self.buildSeries(points)
                 let elevation = Self.buildElevation(points)
                 return DriveComputation(
+                    track: track,
                     scrubPoints: scrubPoints,
                     series: series,
                     elevation: elevation,
@@ -168,10 +179,7 @@ struct DriveDetailView: View {
             }.value
             guard !Task.isCancelled else { return }
             drive = loaded
-            track = points.compactMap { p in
-                guard let lat = p.latitude, let lon = p.longitude else { return nil }
-                return CLLocationCoordinate2D(latitude: lat, longitude: lon)
-            }
+            track = computed.track.map { CLLocationCoordinate2D(latitude: $0.latitude, longitude: $0.longitude) }
             scrubPoints = computed.scrubPoints
             series = computed.series
             elevation = computed.elevation

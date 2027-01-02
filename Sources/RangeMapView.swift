@@ -92,8 +92,8 @@ struct RangeMapView: View {
             let key = ChargerCache.key(center, rangeKm)
             let cached = ChargerCache.load(key)
             if let cached { chargers = cached.chargers }
-            async let detourLoad = loadDetourIfNeeded()
-            async let chargersLoad = loadChargersIfNeeded(cached: cached, key: key)
+            async let detourLoad = await loadDetourIfNeeded()
+            async let chargersLoad = await loadChargersIfNeeded(cached: cached, key: key)
             _ = await (detourLoad, chargersLoad)
         }
     }

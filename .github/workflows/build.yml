@@ -22,8 +22,10 @@ jobs:
           ref: ${{ github.event.inputs.ref }}
 
       - name: Show build target
+        env:
+          BUILD_REF: ${{ github.event.inputs.ref }}
         run: |
-          echo "Building branch: ${{ github.event.inputs.ref }}"
+          echo "Building branch: $BUILD_REF"
           git rev-parse --short HEAD
 
       - name: Install XcodeGen

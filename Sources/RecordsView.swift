@@ -212,11 +212,14 @@ struct RecordsView: View {
             // render with the peak power already at hand (empty on first open) while
             // Grafana answers in parallel; a changed answer triggers one more pass
             let currentPeak = peakPower
-            async let fetchedPeak: [Int: Double]? = fetchPeakPowerIfNeeded(currentPeak)
+            async let fetchedPeak: [Int: Double]? = await fetchPeakPowerIfNeeded(currentPeak)
             await recompute(key: key, peakPower: currentPeak)
             let newPeak = await fetchedPeak
             guard !Task.isCancelled, key == recomputeKey, let newPeak, newPeak != currentPeak else { return }
             peakPower = newPeak
+            // the first pass already recorded computedKey; clear it so a cancelled
+            // second pass still gets retried on re-entry and fills in Fastest charge
+            computedKey = nil
             await recompute(key: key, peakPower: newPeak)
         }
     }
