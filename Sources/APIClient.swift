@@ -158,12 +158,17 @@ final class ServerCheck {
         do {
             let (_, response) = try await Net.serverSession.data(for: request)
             let status = (response as? HTTPURLResponse)?.statusCode
-            DiagnosticsStore.shared.recordNetwork(path: "/api/ping", started: started, status: status,
-                                                  note: "probe reachable")
+            // any HTTP answer (Grafana's 404 included) proves the server is reachable,
+            // so a probe success is never an error anchor
+            DiagnosticsStore.shared.record(category: "probe", path: url.path,
+                                           durationMs: max(0, Int(Date().timeIntervalSince(started) * 1000)),
+                                           status: status, note: "reachable", anchor: false)
             return true
         } catch {
-            DiagnosticsStore.shared.recordNetwork(path: "/api/ping", started: started, status: nil,
-                                                  error: error, note: "probe unreachable")
+            DiagnosticsStore.shared.record(category: "probe", path: url.path,
+                                           durationMs: max(0, Int(Date().timeIntervalSince(started) * 1000)),
+                                           status: nil, note: "unreachable: \(error.localizedDescription)",
+                                           anchor: true)
             return false
         }
     }
@@ -259,9 +264,11 @@ struct APIClient {
                           fetch: (Int, TimeInterval, Int) async throws -> [T]) async throws -> [T] {
         var all: [T] = []
         var page = 1
+        var fetchedPages = 0
         do {
             while page <= 40 {
                 let batch = try await fetchPage(page, fetch: fetch)
+                fetchedPages += 1
                 all += batch
                 if batch.count < Self.pageSize { break }
                 if let since, let oldest = batch.last?[keyPath: start], oldest < since { break }
@@ -275,12 +282,12 @@ struct APIClient {
         }
         guard let since else {
             DiagnosticsStore.shared.record(category: "phase", path: label,
-                                           note: "API pagination complete pages=\(page) rows=\(all.count)")
+                                           note: "API pagination complete pages=\(fetchedPages) rows=\(all.count)")
             return all
         }
         let filtered = all.filter { $0[keyPath: start] >= since }
         DiagnosticsStore.shared.record(category: "phase", path: label,
-                                       note: "API pagination complete pages=\(page) rows=\(filtered.count)")
+                                       note: "API pagination complete pages=\(fetchedPages) rows=\(filtered.count)")
         return filtered
     }
 

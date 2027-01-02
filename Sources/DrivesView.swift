@@ -186,9 +186,13 @@ struct DriveDetailView: View {
             elevationStats = computed.elevationStats
             regenKWh = computed.regenKWh
             heaterUsed = computed.heaterUsed
+            DiagnosticsStore.shared.record(category: "phase", path: "DriveDetail",
+                                           note: "API complete points=\(points.count)")
         } catch {
             if Task.isCancelled { return }
             self.error = error.localizedDescription
+            DiagnosticsStore.shared.record(category: "phase", path: "DriveDetail",
+                                           note: "API failed: \(error.localizedDescription)", anchor: true)
         }
     }
 

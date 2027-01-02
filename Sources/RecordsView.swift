@@ -216,7 +216,13 @@ struct RecordsView: View {
             async let fetchedPeak: [Int: Double]? = await fetchPeakPowerIfNeeded(currentPeak)
             await recompute(key: key, peakPower: currentPeak)
             let newPeak = await fetchedPeak
-            guard !Task.isCancelled, key == recomputeKey, let newPeak, newPeak != currentPeak else { return }
+            guard !Task.isCancelled, key == recomputeKey, let newPeak, newPeak != currentPeak else {
+                if !Task.isCancelled, key != recomputeKey {
+                    DiagnosticsStore.shared.record(category: "guard", path: "RecordsView",
+                                                   note: "dropped stale peak result")
+                }
+                return
+            }
             peakPower = newPeak
             await recompute(key: key, peakPower: newPeak)
         }
@@ -225,8 +231,13 @@ struct RecordsView: View {
     private func fetchPeakPowerIfNeeded(_ current: [Int: Double]) async -> [Int: Double]? {
         guard current.isEmpty else { return nil }
         let value = try? await GrafanaClient(baseURL: grafanaURL).chargePeakPower(carID: carID)
-        DiagnosticsStore.shared.record(category: "phase", path: "Records",
-                                       note: "Grafana complete peakPower=\(value?.count ?? 0)")
+        if let value {
+            DiagnosticsStore.shared.record(category: "phase", path: "Records",
+                                           note: "Grafana complete peakPower=\(value.count)")
+        } else {
+            DiagnosticsStore.shared.record(category: "phase", path: "Records",
+                                           note: "Grafana failed peakPower", anchor: true)
+        }
         return value
     }
 
@@ -252,7 +263,13 @@ struct RecordsView: View {
             let charging = RecordsView.charging(scopedGroups, tessieCosts: tessieCosts, peakPower: peakPower)
             return RecordsComputation(driving: driving, charging: charging)
         }.value
-        guard !Task.isCancelled, key == recomputeKey else { return }
+        guard !Task.isCancelled, key == recomputeKey else {
+            if !Task.isCancelled, key != recomputeKey {
+                DiagnosticsStore.shared.record(category: "guard", path: "RecordsView",
+                                               note: "dropped stale recompute")
+            }
+            return
+        }
         self.years = years
         drivingRecords = result.driving
         chargingRecords = result.charging

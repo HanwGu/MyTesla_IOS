@@ -144,6 +144,8 @@ struct CountryTimelineView: View {
             if Task.isCancelled { return }
             if days.isEmpty { self.error = error.localizedDescription }
             loaded = true
+            DiagnosticsStore.shared.record(category: "phase", path: "CountryTimeline",
+                                           note: "API failed: \(error.localizedDescription)", anchor: true)
         }
     }
 }

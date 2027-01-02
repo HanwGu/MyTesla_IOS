@@ -141,8 +141,12 @@ struct TyrePressureView: View {
         .task {
             do {
                 days = try await GrafanaClient(baseURL: grafanaURL).tyreDays(carID: carID)
+                DiagnosticsStore.shared.record(category: "phase", path: "Tyre",
+                                               note: "Grafana complete days=\(days.count)")
             } catch {
                 failure = error.localizedDescription
+                DiagnosticsStore.shared.record(category: "phase", path: "Tyre",
+                                               note: "Grafana failed: \(error.localizedDescription)", anchor: true)
             }
             loaded = true
         }

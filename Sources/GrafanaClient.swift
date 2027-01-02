@@ -30,7 +30,7 @@ struct GrafanaClient {
     }
 
     // the one request shape every query shares - answers arrive as columns
-    private func query(_ sql: String) async throws -> Data {
+    private func query(_ sql: String) async throws -> (data: Data, status: Int?) {
         let url = try endpoint("/api/ds/query")
         guard await ServerCheck.shared.reachable(root) else { throw APIError.unreachable }
         let uid = try await datasourceUID()
@@ -55,7 +55,7 @@ struct GrafanaClient {
         DiagnosticsStore.shared.recordNetwork(path: url.path, started: started, status: status,
                                               note: "grafana query")
         try Self.checkStatus(response)
-        return data
+        return (data, status)
     }
 
     // TeslaMate ships Grafana with anonymous access off, and then every request gets a 401
@@ -89,12 +89,12 @@ struct GrafanaClient {
         where car_id = \(carID) and \(condition) \
         and mod(floor(extract(epoch from date))::bigint, \(sampleSeconds)) = 0 order by date
         """
-        let data = try await query(sql)
+        let (data, status) = try await query(sql)
         let decoded: DSResponse
         do {
             decoded = try Self.decoder.decode(DSResponse.self, from: data)
         } catch {
-            DiagnosticsStore.shared.recordDecode(path: "/api/ds/query", error: error)
+            DiagnosticsStore.shared.recordDecode(path: "/api/ds/query", error: error, status: status)
             throw error
         }
         guard let values = decoded.results["A"]?.frames.first?.data.values, values.count >= 3 else { return [] }
@@ -117,12 +117,12 @@ struct GrafanaClient {
 
     // column-wise text answer - callers cast to text in the SQL
     func textColumns(_ sql: String) async throws -> [[String?]] {
-        let data = try await query(sql)
+        let (data, status) = try await query(sql)
         let decoded: DSTextResponse
         do {
             decoded = try Self.decoder.decode(DSTextResponse.self, from: data)
         } catch {
-            DiagnosticsStore.shared.recordDecode(path: "/api/ds/query", error: error)
+            DiagnosticsStore.shared.recordDecode(path: "/api/ds/query", error: error, status: status)
             throw error
         }
         return decoded.results["A"]?.frames.first?.data.values ?? []
@@ -158,6 +158,8 @@ struct GrafanaClient {
                 throw error
             }
             guard let uid = sources.first(where: { $0.type.contains("postgres") })?.uid else {
+                DiagnosticsStore.shared.record(category: "phase", path: url.path, status: status,
+                                               note: "no postgres datasource", anchor: true)
                 throw APIError.http(404)
             }
             return uid

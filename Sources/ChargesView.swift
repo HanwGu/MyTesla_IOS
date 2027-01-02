@@ -255,8 +255,12 @@ struct ChargeDetailView: View {
             group = ChargeGroup(parts: parts)
             curve = ChargeCurve.build(parts)
             pace = group.flatMap { ChargePaceCard.facts(for: $0) }
+            DiagnosticsStore.shared.record(category: "phase", path: "ChargeDetail",
+                                           note: "API complete parts=\(parts.count)")
         } catch {
             self.error = error.localizedDescription
+            DiagnosticsStore.shared.record(category: "phase", path: "ChargeDetail",
+                                           note: "API failed: \(error.localizedDescription)", anchor: true)
         }
         // the cabin draw is only visible through Grafana and the battery's temperature
         // through Tessie - additive, never blocking
@@ -264,8 +268,12 @@ struct ChargeDetailView: View {
         if let group, let end = group.endDate {
             climateMinutes = try? await GrafanaClient(baseURL: grafanaURL)
                 .climateMinutes(carID: carID, from: group.startDate, to: end)
+            DiagnosticsStore.shared.record(category: "phase", path: "ChargeDetail",
+                                           note: "Grafana complete climateMinutes=\(climateMinutes != nil)")
         }
         packTemps = await temps
+        DiagnosticsStore.shared.record(category: "phase", path: "ChargeDetail",
+                                       note: "Tessie complete samples=\(packTemps.count)")
     }
 
     private func loadPackTemps() async -> [PackTempCurve.Sample] {

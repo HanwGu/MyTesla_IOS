@@ -30,7 +30,13 @@ struct ChargingStatsView: View {
         let stitched = await Task.detached(priority: .userInitiated) { () -> [ChargeGroup] in
             ChargeGroup.stitch(charges, drives: drives, stillPlugged: stillPlugged)
         }.value
-        guard !Task.isCancelled, key == prepareKey else { return }
+        guard !Task.isCancelled, key == prepareKey else {
+            if !Task.isCancelled, key != prepareKey {
+                DiagnosticsStore.shared.record(category: "guard", path: "ChargingStatsView",
+                                               note: "dropped stale prepare")
+            }
+            return
+        }
         groups = stitched
         preparedKey = key
         prepared = true
@@ -243,7 +249,13 @@ struct PlaceChargesView: View {
             return ChargeGroup.stitch(here, drives: drives, stillPlugged: stillPlugged)
                 .sorted { $0.startDate > $1.startDate }
         }.value
-        guard !Task.isCancelled, key == prepareKey else { return }
+        guard !Task.isCancelled, key == prepareKey else {
+            if !Task.isCancelled, key != prepareKey {
+                DiagnosticsStore.shared.record(category: "guard", path: "PlaceChargesView",
+                                               note: "dropped stale prepare")
+            }
+            return
+        }
         groups = stitched
         run = stitched.map { DetailTarget.charge(ids: $0.parts.map(\.chargeId), address: $0.address) }
         preparedKey = key

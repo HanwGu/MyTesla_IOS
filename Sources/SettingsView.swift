@@ -242,12 +242,16 @@ struct SettingsView: View {
             self.cars = cars
             let names = cars.map(\.name).joined(separator: ", ")
             testResult = String(localized: "✓ Connected – found \(names)")
+            DiagnosticsStore.shared.record(category: "phase", path: "Settings",
+                                           note: "API complete cars=\(cars.count)")
             // a proven address counts as configured - on a first run this alone
             // lifts the app out of the demo. the pause lets the green line land
             try? await Task.sleep(for: .seconds(1))
             commitServer()
         } catch {
             testResult = "✗ \(error.localizedDescription)"
+            DiagnosticsStore.shared.record(category: "phase", path: "Settings",
+                                           note: "API failed: \(error.localizedDescription)", anchor: true)
         }
     }
 
@@ -257,8 +261,11 @@ struct SettingsView: View {
             await GrafanaClient.invalidateResponseCache()
             try await GrafanaClient(baseURL: grafanaURL, demo: false).test()
             grafanaResult = String(localized: "✓ Connected – Grafana can read the TeslaMate database")
+            DiagnosticsStore.shared.record(category: "phase", path: "Settings", note: "Grafana complete")
         } catch {
             grafanaResult = "✗ \(error.localizedDescription)"
+            DiagnosticsStore.shared.record(category: "phase", path: "Settings",
+                                           note: "Grafana failed: \(error.localizedDescription)", anchor: true)
         }
     }
 
@@ -277,9 +284,13 @@ struct SettingsView: View {
             tessieResult = String(localized: "✓ Connected – found \(names)")
             tessieTokenVerified = true
             replacingToken = false
+            DiagnosticsStore.shared.record(category: "phase", path: "Settings",
+                                           note: "Tessie complete vehicles=\(vehicles.count)")
         } catch {
             tessieResult = "✗ \(error.localizedDescription)"
             tessieTokenVerified = false
+            DiagnosticsStore.shared.record(category: "phase", path: "Settings",
+                                           note: "Tessie failed: \(error.localizedDescription)", anchor: true)
         }
     }
 }

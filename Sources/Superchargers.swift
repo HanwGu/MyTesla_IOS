@@ -61,12 +61,12 @@ struct SuperchargeClient {
             (data, response) = try await Net.serverSession.data(for: request)
         } catch {
             DiagnosticsStore.shared.recordNetwork(path: url.path, started: started, status: nil,
-                                                  error: error, note: "supercharger attempt 1")
+                                                  error: error, note: "supercharger")
             throw error
         }
         let status = (response as? HTTPURLResponse)?.statusCode
         DiagnosticsStore.shared.recordNetwork(path: url.path, started: started, status: status,
-                                              note: "supercharger attempt 1")
+                                              note: "supercharger")
         if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
             throw APIError.http(http.statusCode)
         }

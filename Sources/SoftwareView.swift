@@ -70,8 +70,12 @@ struct SoftwareView: View {
         do {
             updates = try await api.updates(carID: carID).sorted { ($0.startDate ?? .distantPast) > ($1.startDate ?? .distantPast) }
             error = nil
+            DiagnosticsStore.shared.record(category: "phase", path: "Software",
+                                           note: "API complete updates=\(updates.count)")
         } catch {
             if updates.isEmpty { self.error = error.localizedDescription }
+            DiagnosticsStore.shared.record(category: "phase", path: "Software",
+                                           note: "API failed: \(error.localizedDescription)", anchor: true)
         }
     }
 }

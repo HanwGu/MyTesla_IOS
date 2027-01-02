@@ -290,6 +290,7 @@ struct TimelineView: View {
             }
         }
         defer { finishLoad() }
+        var apiFailed = false
         do {
             async let loadedDrives = api.drives(carID: carID, since: since)
             async let loadedCharges = api.charges(carID: carID, since: since)
@@ -318,13 +319,16 @@ struct TimelineView: View {
             // a period picked mid-load cancels this one, and that is not a failure to show
             guard !isStale(generation, key), !Task.isCancelled else { return }
             if days.isEmpty { self.error = error.localizedDescription }
+            apiFailed = true
             DiagnosticsStore.shared.record(category: "phase", path: "Timeline",
                                            note: "API failed: \(error.localizedDescription)", anchor: true)
         }
         guard !isStale(generation, key), !Task.isCancelled else { return }
         finishLoad()
-        DiagnosticsStore.shared.record(category: "phase", path: "Timeline",
-                                       note: "API complete drives=\(drives.count) charges=\(charges.count) updates=\(updates.count)")
+        if !apiFailed {
+            DiagnosticsStore.shared.record(category: "phase", path: "Timeline",
+                                           note: "API complete drives=\(drives.count) charges=\(charges.count) updates=\(updates.count)")
+        }
         // loadedKey stays behind until Grafana and Tessie finish: a cancelled load must
         // still look unloaded so re-entering the tab runs the whole load again
         // the Grafana queries wait for the pages: they read the same database, and on a

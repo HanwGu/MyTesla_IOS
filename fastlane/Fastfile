@@ -136,12 +136,13 @@ platform :ios do
   # the same build number twice, and the Xcode project is regenerated, so a bump
   # made there would be overwritten.
   lane :beta do
+    commit = sh("cd .. && git rev-parse --short HEAD").strip
     sh("cd .. && xcodegen generate")
     build_app(
       project: "EVLog.xcodeproj",
       scheme: "EVLog",
       export_method: "app-store",
-      xcargs: "-allowProvisioningUpdates"
+      xcargs: "-allowProvisioningUpdates BUILD_COMMIT=#{commit}"
     )
     upload_to_testflight(api_key: asc_key, skip_waiting_for_build_processing: true)
   end

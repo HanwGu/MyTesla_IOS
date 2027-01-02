@@ -24,11 +24,13 @@ final class DiagnosticsStore: @unchecked Sendable {
     private let rollingLimit = 500
     private let anchorLimit = 50
     private let exportRollingLimit = 200
-    private let exportByteLimit = 29_000
     private let hardByteLimit = 30_000
+    // 160 UTF-8 bytes is about 160 ASCII characters and keeps a line bounded even
+    // when the error text contains multi-byte characters.
     private let lineLimit = 160
-    // Bounded fields keep 550 entries well below the 300 KB memory budget.
-    private let pathLimit = 72
+    // Byte-bounded fields keep 550 entries comfortably below the 300 KB budget even
+    // for multi-byte localized error text.
+    private let pathLimit = 64
     private let noteLimit = 96
     private let categoryLimit = 16
 
@@ -110,36 +112,43 @@ final class DiagnosticsStore: @unchecked Sendable {
     // for the system share sheet; nothing is written to a file.
     func exportText() -> String {
         lock.lock()
-        let recent = Array(rolling.suffix(exportRollingLimit))
         let errorAnchors = anchors
+        let anchorIDs = Set(errorAnchors.map(\.id))
+        // errors are already in the anchors section; keep the rolling section unique
+        let recent = Array(rolling.suffix(exportRollingLimit)).filter { !anchorIDs.contains($0.id) }
         lock.unlock()
 
-        var lines: [String] = [clip("EVLog diagnostics | \(AppInfo.summary) | rolling=\(recent.count) errors=\(errorAnchors.count)", lineLimit)]
+        let headerPrefix = "EVLog diagnostics | \(AppInfo.summary)"
+        // Use the widest possible header while budgeting so the final (shorter) header
+        // can never push the text past the 30 KB limit.
+        let widestHeader = clip("\(headerPrefix) | errors=\(anchorLimit) recent=\(exportRollingLimit)", lineLimit)
+        var baseLines: [String] = [widestHeader]
         if !errorAnchors.isEmpty {
-            lines.append("--- errors (last \(errorAnchors.count)) ---")
+            baseLines.append("--- errors (last \(errorAnchors.count)) ---")
             for entry in errorAnchors {
-                lines.append(formatLine(entry))
-            }
-        }
-        if !recent.isEmpty {
-            var used = lines.joined(separator: "\n").utf8.count
-            var keptReversed: [String] = []
-            for entry in recent.reversed() {
-                let line = formatLine(entry)
-                let bytes = line.utf8.count + 1
-                if used + bytes > exportByteLimit { break }
-                keptReversed.append(line)
-                used += bytes
-            }
-            if !keptReversed.isEmpty {
-                lines.append("--- recent (last \(keptReversed.count) rolling) ---")
-                lines.append(contentsOf: keptReversed.reversed())
+                baseLines.append(formatLine(entry))
             }
         }
 
-        while lines.count > 1 && lines.joined(separator: "\n").utf8.count > hardByteLimit {
-            lines.removeLast()
+        // All error anchors stay; only the oldest rolling lines are dropped when the
+        // 30 KB budget is tight.
+        var used = baseLines.joined(separator: "\n").utf8.count
+        let recentHeaderReserve = 64
+        var keptReversed: [String] = []
+        for entry in recent.reversed() {
+            let line = formatLine(entry)
+            let bytes = line.utf8.count + 1
+            if used + bytes + recentHeaderReserve > hardByteLimit { break }
+            keptReversed.append(line)
+            used += bytes
         }
+
+        var lines = baseLines
+        if !keptReversed.isEmpty {
+            lines.append("--- recent (last \(keptReversed.count) rolling) ---")
+            lines.append(contentsOf: keptReversed.reversed())
+        }
+        lines[0] = clip("\(headerPrefix) | errors=\(errorAnchors.count) recent=\(keptReversed.count)", lineLimit)
         return lines.joined(separator: "\n")
     }
 
@@ -157,11 +166,20 @@ final class DiagnosticsStore: @unchecked Sendable {
         return formatter.string(from: date)
     }
 
-    private func clip(_ value: String, _ limit: Int) -> String {
+    private func clip(_ value: String, _ maxBytes: Int) -> String {
         let oneLine = value
             .replacingOccurrences(of: "\r", with: " ")
             .replacingOccurrences(of: "\n", with: " ")
-        return String(oneLine.prefix(max(0, limit)))
+        guard oneLine.utf8.count > maxBytes else { return oneLine }
+        var bytes = 0
+        var end = oneLine.startIndex
+        for index in oneLine.indices {
+            let size = String(oneLine[index]).utf8.count
+            if bytes + size > maxBytes { break }
+            bytes += size
+            end = oneLine.index(after: index)
+        }
+        return String(oneLine[..<end])
     }
 }
 

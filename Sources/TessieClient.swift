@@ -21,12 +21,12 @@ struct TessieClient {
             (data, response) = try await Net.serverSession.data(for: request)
         } catch {
             DiagnosticsStore.shared.recordNetwork(path: logPath, started: started, status: nil,
-                                                  error: error, note: "tessie attempt 1")
+                                                  error: error, note: "tessie")
             throw error
         }
         let status = (response as? HTTPURLResponse)?.statusCode
         DiagnosticsStore.shared.recordNetwork(path: logPath, started: started, status: status,
-                                              note: "tessie attempt 1")
+                                              note: "tessie")
         if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
             throw APIError.http(http.statusCode)
         }

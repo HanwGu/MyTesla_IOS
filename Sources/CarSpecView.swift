@@ -151,17 +151,24 @@ struct CarSpecView: View {
 
     private func load() async {
         car = (try? await api.cars())?.first { $0.carId == carID }
+        DiagnosticsStore.shared.record(category: "phase", path: "CarSpec",
+                                       note: "API complete found=\(car != nil)")
         // a stored key must not reach past the demo - tessie would answer with the real car
         guard !token.isEmpty, !api.demo else {
             phase = .short(tessieFailed: false)
+            DiagnosticsStore.shared.record(category: "phase", path: "CarSpec", note: "Tessie skipped")
             return
         }
         let vin = status?.carDetails?.vin ?? car?.carDetails?.vin
         let vehicle = try? await TessieClient(token: token).vehicle(vin: vin)
         if let state = vehicle?.lastState, let config = state.vehicleConfig {
             phase = .full(config, state)
+            DiagnosticsStore.shared.record(category: "phase", path: "CarSpec",
+                                           note: "Tessie complete found=true")
         } else {
             phase = .short(tessieFailed: true)
+            DiagnosticsStore.shared.record(category: "phase", path: "CarSpec",
+                                           note: "Tessie complete found=false")
         }
     }
 

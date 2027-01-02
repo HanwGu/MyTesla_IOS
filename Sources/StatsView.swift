@@ -592,7 +592,13 @@ struct PeriodDetailView: View {
             }
             return PeriodComputation(buckets: buckets, total: total, comparison: comparison)
         }.value
-        guard !Task.isCancelled, key == prepareKey else { return }
+        guard !Task.isCancelled, key == prepareKey else {
+            if !Task.isCancelled, key != prepareKey {
+                DiagnosticsStore.shared.record(category: "guard", path: "PeriodDetailView",
+                                               note: "dropped stale prepare")
+            }
+            return
+        }
         buckets = result.buckets
         total = result.total
         comparison = result.comparison

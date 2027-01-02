@@ -210,6 +210,8 @@ struct VisitedView: View {
             segments = Self.splitIntoSegments(points)
             if let region = Self.boundingRegion(points) { camera = .region(region) }
             if points.isEmpty { error = String(localized: "No tracks in this period.") }
+            DiagnosticsStore.shared.record(category: "phase", path: "Visited",
+                                           note: "Grafana complete points=\(points.count)")
         } catch is CancellationError {
             // a period change cancelled the call - the successor owns the state
             return
@@ -218,9 +220,13 @@ struct VisitedView: View {
         } catch APIError.grafanaRefused(let code) {
             segments = []
             self.error = APIError.grafanaRefused(code).localizedDescription
+            DiagnosticsStore.shared.record(category: "phase", path: "Visited",
+                                           note: "Grafana failed HTTP \(code)", status: code, anchor: true)
         } catch {
             segments = []
             self.error = String(localized: "Couldn't load tracks from Grafana (\(grafanaURL)).")
+            DiagnosticsStore.shared.record(category: "phase", path: "Visited",
+                                           note: "Grafana failed: \(error.localizedDescription)", anchor: true)
         }
         loading = false
     }

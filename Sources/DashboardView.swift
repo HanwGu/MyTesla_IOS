@@ -146,18 +146,41 @@ struct DashboardView: View {
         // read every time: this one changes by the hour, the rest by the year
         async let heater = grafana.batteryHeaterNow(carID: carID)
         async let pack = TessiePackTemps.now(api: api, carID: carID, token: tessieToken)
-        if marketingName == nil { marketingName = try? await name }
-        batteryHeater = (try? await heater) ?? false
-        DiagnosticsStore.shared.record(category: "phase", path: "Overview", note: "Grafana complete")
+        var grafanaFailures = 0
+        if marketingName == nil {
+            if let loaded = try? await name {
+                marketingName = loaded
+            } else {
+                grafanaFailures += 1
+            }
+        }
+        if let loaded = try? await heater {
+            batteryHeater = loaded
+        } else {
+            batteryHeater = false
+            grafanaFailures += 1
+        }
+        DiagnosticsStore.shared.record(category: "phase", path: "Overview",
+                                       note: "Grafana complete failures=\(grafanaFailures)")
         packTemp = await pack
         DiagnosticsStore.shared.record(category: "phase", path: "Overview", note: "Tessie complete")
         guard !Task.isCancelled else { return }
         // second batch: one history scan at a time; the detail pages fetch the rest
         // (capacity readings, level times, detour factor) only when opened
-        if batteryHealth == nil { batteryHealth = try? await grafana.batteryHealth(carID: carID) }
+        var detailFailures = 0
+        if batteryHealth == nil {
+            let loaded = try? await grafana.batteryHealth(carID: carID)
+            batteryHealth = loaded
+            if loaded == nil { detailFailures += 1 }
+        }
         guard !Task.isCancelled else { return }
-        if countries.isEmpty { countries = (try? await grafana.countries(carID: carID)) ?? [] }
-        DiagnosticsStore.shared.record(category: "phase", path: "Overview", note: "Grafana complete detail")
+        if countries.isEmpty {
+            let loaded = try? await grafana.countries(carID: carID)
+            countries = loaded ?? []
+            if loaded == nil { detailFailures += 1 }
+        }
+        DiagnosticsStore.shared.record(category: "phase", path: "Overview",
+                                       note: "Grafana complete detail failures=\(detailFailures)")
     }
 }
 
