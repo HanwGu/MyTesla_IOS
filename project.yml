@@ -30,12 +30,14 @@ targets:
         CURRENT_PROJECT_VERSION: "1"
         BUILD_COMMIT: "local"
         TARGETED_DEVICE_FAMILY: "1"
-        INFOPLIST_KEY_CFBundleDisplayName: EVLog
+        INFOPLIST_KEY_CFBundleDisplayName: MyTesla
         INFOPLIST_KEY_UIUserInterfaceStyle: Automatic
         CODE_SIGN_STYLE: Automatic
     info:
       path: Resources/Info.plist
       properties:
+        CFBundleName: MyTesla
+        CFBundleDisplayName: MyTesla
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         BuildCommit: $(BUILD_COMMIT)
