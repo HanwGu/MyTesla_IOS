@@ -74,8 +74,10 @@ struct SoftwareView: View {
                                            note: "API complete updates=\(updates.count)")
         } catch {
             if updates.isEmpty { self.error = error.localizedDescription }
-            DiagnosticsStore.shared.record(category: "phase", path: "Software",
-                                           note: "API failed: \(error.localizedDescription)", anchor: true)
+            if !Task.isCancelled {
+                DiagnosticsStore.shared.record(category: "phase", path: "Software",
+                                               note: "API failed: \(error.localizedDescription)", anchor: true)
+            }
         }
     }
 }

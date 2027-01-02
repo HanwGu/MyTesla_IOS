@@ -135,8 +135,12 @@ struct DashboardView: View {
             reachable = false
             if status == nil { self.error = error.localizedDescription }
         }
-        DiagnosticsStore.shared.record(category: "phase", path: "Overview",
-                                       note: "API complete reachable=\(reachable)")
+        if reachable {
+            DiagnosticsStore.shared.record(category: "phase", path: "Overview", note: "API complete")
+        } else {
+            DiagnosticsStore.shared.record(category: "phase", path: "Overview",
+                                           note: "API failed reachable=false", anchor: true)
+        }
         guard !Task.isCancelled else { return }
         // additive, never blocking - falls back on the trim code if Grafana is out of reach
         let grafana = GrafanaClient(baseURL: grafanaURL)

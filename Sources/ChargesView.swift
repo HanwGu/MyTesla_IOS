@@ -259,8 +259,10 @@ struct ChargeDetailView: View {
                                            note: "API complete parts=\(parts.count)")
         } catch {
             self.error = error.localizedDescription
-            DiagnosticsStore.shared.record(category: "phase", path: "ChargeDetail",
-                                           note: "API failed: \(error.localizedDescription)", anchor: true)
+            if !Task.isCancelled {
+                DiagnosticsStore.shared.record(category: "phase", path: "ChargeDetail",
+                                               note: "API failed: \(error.localizedDescription)", anchor: true)
+            }
         }
         // the cabin draw is only visible through Grafana and the battery's temperature
         // through Tessie - additive, never blocking

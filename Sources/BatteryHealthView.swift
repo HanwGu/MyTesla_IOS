@@ -60,12 +60,15 @@ struct BatteryHealthView: View {
             // are fetched when this page is opened, one query after the other
             guard !loaded, health != nil else { return }
             let grafana = GrafanaClient(baseURL: grafanaURL)
-            readings = (try? await grafana.capacityReadings(carID: carID)) ?? []
+            let loadedReadings = try? await grafana.capacityReadings(carID: carID)
+            readings = loadedReadings ?? []
             guard !Task.isCancelled else { return }
-            times = (try? await grafana.levelTimes(carID: carID)) ?? []
+            let loadedTimes = try? await grafana.levelTimes(carID: carID)
+            times = loadedTimes ?? []
             guard !Task.isCancelled else { return }
+            let failures = (loadedReadings == nil ? 1 : 0) + (loadedTimes == nil ? 1 : 0)
             DiagnosticsStore.shared.record(category: "phase", path: "Battery",
-                                           note: "Grafana complete readings=\(readings.count) times=\(times.count)")
+                                           note: "Grafana complete readings=\(readings.count) times=\(times.count) failures=\(failures)")
             loaded = true
         }
     }

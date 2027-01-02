@@ -101,35 +101,51 @@ struct RangeMapView: View {
     @discardableResult
     private func loadDetourIfNeeded() async -> Bool {
         guard detour == nil else { return false }
-        guard let value = try? await GrafanaClient(baseURL: grafanaURL).detourFactor(carID: carID),
-              !Task.isCancelled else {
+        do {
+            let value = try await GrafanaClient(baseURL: grafanaURL).detourFactor(carID: carID)
+            guard !Task.isCancelled else { return false }
+            guard let value else {
+                DiagnosticsStore.shared.record(category: "phase", path: "Range",
+                                               note: "Grafana complete detour empty")
+                return false
+            }
+            detour = value
+            DiagnosticsStore.shared.record(category: "phase", path: "Range", note: "Grafana complete detour")
+            return true
+        } catch {
             if !Task.isCancelled {
                 DiagnosticsStore.shared.record(category: "phase", path: "Range",
-                                               note: "Grafana failed detour", anchor: true)
+                                               note: "Grafana failed detour: \(error.localizedDescription)",
+                                               anchor: true)
             }
             return false
         }
-        detour = value
-        DiagnosticsStore.shared.record(category: "phase", path: "Range", note: "Grafana complete detour")
-        return true
     }
 
     @discardableResult
     private func loadChargersIfNeeded(cached: (chargers: [Supercharger], stale: Bool)?, key: String) async -> Bool {
         guard cached == nil || cached?.stale == true else { return false }
-        guard let fresh = try? await SuperchargeClient().sites(around: center, radiusKm: rangeKm),
-              !fresh.isEmpty, !Task.isCancelled else {
+        do {
+            let fresh = try await SuperchargeClient().sites(around: center, radiusKm: rangeKm)
+            guard !Task.isCancelled else { return false }
+            guard !fresh.isEmpty else {
+                DiagnosticsStore.shared.record(category: "phase", path: "Range",
+                                               note: "Supercharger complete empty")
+                return false
+            }
+            chargers = fresh
+            ChargerCache.save(fresh, key)
+            DiagnosticsStore.shared.record(category: "phase", path: "Range",
+                                           note: "Supercharger complete count=\(fresh.count)")
+            return true
+        } catch {
             if !Task.isCancelled {
                 DiagnosticsStore.shared.record(category: "phase", path: "Range",
-                                               note: "Supercharger failed", anchor: true)
+                                               note: "Supercharger failed: \(error.localizedDescription)",
+                                               anchor: true)
             }
             return false
         }
-        chargers = fresh
-        ChargerCache.save(fresh, key)
-        DiagnosticsStore.shared.record(category: "phase", path: "Range",
-                                       note: "Supercharger complete count=\(fresh.count)")
-        return true
     }
 
     // straight-line distance against the realistic ring

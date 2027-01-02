@@ -221,7 +221,7 @@ struct VisitedView: View {
             segments = []
             self.error = APIError.grafanaRefused(code).localizedDescription
             DiagnosticsStore.shared.record(category: "phase", path: "Visited",
-                                           note: "Grafana failed HTTP \(code)", status: code, anchor: true)
+                                           status: code, note: "Grafana failed HTTP \(code)", anchor: true)
         } catch {
             segments = []
             self.error = String(localized: "Couldn't load tracks from Grafana (\(grafanaURL)).")

@@ -145,7 +145,7 @@ struct CountryTimelineView: View {
             if days.isEmpty { self.error = error.localizedDescription }
             loaded = true
             DiagnosticsStore.shared.record(category: "phase", path: "CountryTimeline",
-                                           note: "API failed: \(error.localizedDescription)", anchor: true)
+                                           note: "load failed: \(error.localizedDescription)", anchor: true)
         }
     }
 }

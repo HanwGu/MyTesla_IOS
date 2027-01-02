@@ -145,8 +145,10 @@ struct TyrePressureView: View {
                                                note: "Grafana complete days=\(days.count)")
             } catch {
                 failure = error.localizedDescription
-                DiagnosticsStore.shared.record(category: "phase", path: "Tyre",
-                                               note: "Grafana failed: \(error.localizedDescription)", anchor: true)
+                if !Task.isCancelled {
+                    DiagnosticsStore.shared.record(category: "phase", path: "Tyre",
+                                                   note: "Grafana failed: \(error.localizedDescription)", anchor: true)
+                }
             }
             loaded = true
         }
