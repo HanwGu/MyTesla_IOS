@@ -38,6 +38,7 @@ struct TimelineView: View {
     @State private var tessieCosts: [Int: Double] = [:]
     @State private var error: String?
     @State private var loadedKey: String?
+    @State private var loadGeneration = 0
     @State private var rebuildGeneration = 0
     // a count rather than a flag: a cancelled load and its successor overlap,
     // and the spinner should follow whoever is still running
@@ -251,8 +252,25 @@ struct TimelineView: View {
     }
 
     private func load() async {
+        loadGeneration += 1
+        let generation = loadGeneration
+        let key = loadKey
         let since = period.start()
+        // switching period must not carry the previous period's Grafana marks into
+        // the new build; clear them before the first rebuild and refill after the pages
+        heaterDrives = []
+        heaterCharges = []
+        coldCharges = nil
+        stillPlugged = []
         loadsInFlight += 1
+        var counted = true
+        func finishLoad() {
+            if counted {
+                counted = false
+                loadsInFlight -= 1
+            }
+        }
+        defer { finishLoad() }
         do {
             async let loadedDrives = api.drives(carID: carID, since: since)
             async let loadedCharges = api.charges(carID: carID, since: since)
@@ -262,25 +280,29 @@ struct TimelineView: View {
             async let loadedUpdates = api.updates(carID: carID)
             let newDrives = try await loadedDrives
             let newCharges = try await loadedCharges
-            guard !Task.isCancelled else { loadsInFlight -= 1; return }
+            guard generation == loadGeneration, key == loadKey, !Task.isCancelled else { return }
             drives = newDrives
             charges = newCharges
-            efficiency = (try? await loadedCars)?.first { $0.carId == carID }?.carDetails?.efficiency
-            updates = ((try? await loadedUpdates) ?? []).filter { update in
+            let loadedEfficiency = (try? await loadedCars)?.first { $0.carId == carID }?.carDetails?.efficiency
+            guard generation == loadGeneration, key == loadKey, !Task.isCancelled else { return }
+            efficiency = loadedEfficiency
+            let loadedUpdates = ((try? await loadedUpdates) ?? []).filter { update in
                 guard let start = update.startDate else { return false }
                 return since.map { start >= $0 } ?? true
             }
-            guard !Task.isCancelled else { loadsInFlight -= 1; return }
+            guard generation == loadGeneration, key == loadKey, !Task.isCancelled else { return }
+            updates = loadedUpdates
             await rebuild()
-            guard !Task.isCancelled else { loadsInFlight -= 1; return }
+            guard generation == loadGeneration, key == loadKey, !Task.isCancelled else { return }
             error = nil
         } catch {
             // a period picked mid-load cancels this one, and that is not a failure to show
-            if Task.isCancelled { loadsInFlight -= 1; return }
+            guard generation == loadGeneration, key == loadKey, !Task.isCancelled else { return }
             if days.isEmpty { self.error = error.localizedDescription }
         }
-        loadsInFlight -= 1
-        loadedKey = loadKey
+        guard generation == loadGeneration, key == loadKey, !Task.isCancelled else { return }
+        finishLoad()
+        loadedKey = key
         // the Grafana queries wait for the pages: they read the same database, and on a
         // slow host the heater scan held the drive pages past their timeout. among
         // themselves they still run in parallel
@@ -294,15 +316,18 @@ struct TimelineView: View {
         // needs a rebuild
         let answeredColds = try? await colds
         let answeredPlugged = try? await plugged
-        guard !Task.isCancelled else { return }
+        guard generation == loadGeneration, key == loadKey, !Task.isCancelled else { return }
+        // a failed query clears its set instead of leaving the previous period's marks
         heaterDrives = answeredHeaters ?? []
         heaterCharges = answeredHeatedCharges ?? []
-        if let answeredColds { coldCharges = answeredColds }
-        if let answeredPlugged { stillPlugged = answeredPlugged }
+        coldCharges = answeredColds
+        stillPlugged = answeredPlugged ?? []
         if answeredColds != nil || answeredPlugged != nil { await rebuild() }
         // additive, never blocking — fails quietly if Tessie is out of reach
-        guard !Task.isCancelled else { return }
-        tessieCosts = await TessieCosts.load(api: api, carID: carID, token: tessieToken, for: charges)
+        guard generation == loadGeneration, key == loadKey, !Task.isCancelled else { return }
+        let loadedCosts = await TessieCosts.load(api: api, carID: carID, token: tessieToken, for: charges)
+        guard generation == loadGeneration, key == loadKey, !Task.isCancelled else { return }
+        tessieCosts = loadedCosts
     }
 }
 

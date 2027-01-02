@@ -633,3 +633,31 @@ func nearestSample<T>(_ items: [T], to date: Date, dateOf: (T) -> Date?) -> T? {
     let beforeDate = dateOf(before) ?? .distantPast
     return abs(beforeDate.timeIntervalSince(date)) <= abs(afterDate.timeIntervalSince(date)) ? before : after
 }
+
+// lightweight content keys for the views' off-main computations: a replaced or
+// appended history changes the ends and count even when the list size happens to match
+enum ContentKey {
+    static func drives(_ drives: [Drive]) -> String {
+        guard let first = drives.first, let last = drives.last else { return "0" }
+        return "\(drives.count):\(first.driveId):\(last.driveId):\(Int(first.startDate.timeIntervalSince1970)):\(Int(last.startDate.timeIntervalSince1970))"
+    }
+
+    static func charges(_ charges: [Charge]) -> String {
+        guard let first = charges.first, let last = charges.last else { return "0" }
+        return "\(charges.count):\(first.chargeId):\(last.chargeId):\(Int(first.startDate.timeIntervalSince1970)):\(Int(last.startDate.timeIntervalSince1970))"
+    }
+
+    static func ids(_ ids: Set<Int>) -> String {
+        var hash = 0
+        for id in ids { hash = hash &* 31 &+ id }
+        return "\(ids.count):\(hash)"
+    }
+
+    static func costs(_ costs: [Int: Double]) -> String {
+        var hash = 0
+        for (id, value) in costs {
+            hash = hash &* 31 &+ id &+ Int(value.isFinite ? value.rounded() : 0)
+        }
+        return "\(costs.count):\(hash)"
+    }
+}

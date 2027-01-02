@@ -17,10 +17,10 @@ struct GrafanaClient {
     }
 
     // the server is part of every key so a changed Grafana address never reads the
-    // answers cached for another one
+    // answers cached for another one; the prefix keeps API and Grafana keys apart
     func cacheKey(_ kind: String, carID: Int, since: Date? = nil) -> String {
         let bound = since.map { String(Int($0.timeIntervalSince1970)) } ?? "all"
-        return "\(root)|\(kind)|\(carID)|\(bound)"
+        return "grafana:\(root)|\(kind)|\(carID)|\(bound)"
     }
 
     private func endpoint(_ path: String) throws -> URL {
@@ -128,32 +128,48 @@ private actor DatasourceCache {
         let uid: String
         let expires: Date
     }
+    private struct Running {
+        let token: Int
+        let task: Task<String, Error>
+    }
 
     static let shared = DatasourceCache()
     // datasource UIDs are stable, but a TTL bounds the stale window if Grafana is
     // reprovisioned while the app stays running
     private let ttl: TimeInterval = 300
     private var cached: [String: Entry] = [:]
-    private var running: [String: Task<String, Error>] = [:]
+    private var running: [String: Running] = [:]
+    private var nextToken = 0
+    private var epoch = 0
 
     func uid(for root: String, fetch: @escaping @Sendable () async throws -> String) async throws -> String {
-        if let entry = cached[root], entry.expires > Date() { return entry.uid }
-        if let task = running[root] { return try await task.value }
+        let key = root.trimmingCharacters(in: CharacterSet(charactersIn: "/").union(.whitespacesAndNewlines))
+        if let entry = cached[key], entry.expires > Date() { return entry.uid }
+        if cached[key] != nil { cached[key] = nil }
+        let startEpoch = epoch
+        if let entry = running[key] { return try await entry.task.value }
+        nextToken += 1
+        let token = nextToken
         let task = Task { try await fetch() }
-        running[root] = task
+        running[key] = Running(token: token, task: task)
         do {
             let uid = try await task.value
-            cached[root] = Entry(uid: uid, expires: Date().addingTimeInterval(ttl))
-            running[root] = nil
+            if running[key]?.token == token { running[key] = nil }
+            if epoch == startEpoch {
+                cached[key] = Entry(uid: uid, expires: Date().addingTimeInterval(ttl))
+            }
             return uid
         } catch {
-            running[root] = nil
+            if running[key]?.token == token { running[key] = nil }
             throw error
         }
     }
 
     func invalidate(_ root: String) {
-        cached[root] = nil
+        let key = root.trimmingCharacters(in: CharacterSet(charactersIn: "/").union(.whitespacesAndNewlines))
+        epoch += 1
+        cached[key] = nil
+        running[key] = nil
     }
 }
 

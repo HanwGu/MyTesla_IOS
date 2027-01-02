@@ -39,6 +39,15 @@ struct DriveRow: View {
     }
 }
 
+private struct DriveComputation: Sendable {
+    let scrubPoints: [DrivePoint]
+    let series: [SpeedPoint]
+    let elevation: [ElevationPoint]
+    let elevationStats: ElevationStats?
+    let regenKWh: Double?
+    let heaterUsed: Bool
+}
+
 struct DriveDetailView: View {
     let api: APIClient
     let carID: Int
@@ -140,22 +149,37 @@ struct DriveDetailView: View {
         do {
             let loaded = try await api.drive(carID: carID, driveID: driveID)
             let points = loaded.driveDetails ?? []
+            // the derived figures scan or sort every point; build them once per load,
+            // off the main thread, instead of on every body evaluation during scrubbing
+            let computed = await Task.detached(priority: .userInitiated) { () -> DriveComputation in
+                let scrubPoints = points
+                    .filter { $0.date != nil && $0.latitude != nil && $0.longitude != nil }
+                    .sorted { ($0.date ?? .distantPast) < ($1.date ?? .distantPast) }
+                let series = Self.buildSeries(points)
+                let elevation = Self.buildElevation(points)
+                return DriveComputation(
+                    scrubPoints: scrubPoints,
+                    series: series,
+                    elevation: elevation,
+                    elevationStats: ElevationStats(elevation),
+                    regenKWh: loaded.regenKWh,
+                    heaterUsed: loaded.batteryHeaterUsed
+                )
+            }.value
+            guard !Task.isCancelled else { return }
             drive = loaded
             track = points.compactMap { p in
                 guard let lat = p.latitude, let lon = p.longitude else { return nil }
                 return CLLocationCoordinate2D(latitude: lat, longitude: lon)
             }
-            scrubPoints = points
-                .filter { $0.date != nil && $0.latitude != nil && $0.longitude != nil }
-                .sorted { ($0.date ?? .distantPast) < ($1.date ?? .distantPast) }
-            series = Self.buildSeries(points)
-            elevation = Self.buildElevation(points)
-            elevationStats = ElevationStats(elevation)
-            // the derived figures scan or sort every point; read them once per load
-            // instead of on every body evaluation during scrubbing
-            regenKWh = loaded.regenKWh
-            heaterUsed = loaded.batteryHeaterUsed
+            scrubPoints = computed.scrubPoints
+            series = computed.series
+            elevation = computed.elevation
+            elevationStats = computed.elevationStats
+            regenKWh = computed.regenKWh
+            heaterUsed = computed.heaterUsed
         } catch {
+            if Task.isCancelled { return }
             self.error = error.localizedDescription
         }
     }
@@ -169,7 +193,7 @@ struct DriveDetailView: View {
     }
 
     // deduplicate per timestamp (AreaMark stacks them otherwise) and downsample for rendering
-    static func buildSeries(_ points: [DrivePoint]) -> [SpeedPoint] {
+    nonisolated static func buildSeries(_ points: [DrivePoint]) -> [SpeedPoint] {
         var byDate: [Date: Double] = [:]
         for p in points {
             guard let d = p.date, let s = p.speed else { continue }
@@ -186,7 +210,7 @@ struct DriveDetailView: View {
     // the GPS altitude is noisy enough to dip below the sea along the coast, so every
     // point becomes the mean of its neighbours within fifteen seconds. a hill lasts
     // minutes and survives that; the spikes do not. null points are skipped, not zeroed
-    static func buildElevation(_ points: [DrivePoint]) -> [ElevationPoint] {
+    nonisolated static func buildElevation(_ points: [DrivePoint]) -> [ElevationPoint] {
         var byDate: [Date: Double] = [:]
         for p in points {
             guard let d = p.date, let e = p.elevation, byDate[d] == nil else { continue }

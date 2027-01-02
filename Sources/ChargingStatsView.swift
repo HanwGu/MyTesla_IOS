@@ -13,7 +13,7 @@ struct ChargingStatsView: View {
     @State private var preparedKey: String? = nil
 
     private var prepareKey: String {
-        "\(charges.count)|\(drives.count)|\(stillPlugged.count)"
+        "\(ContentKey.charges(charges))|\(ContentKey.drives(drives))|\(ContentKey.ids(stillPlugged))"
     }
 
     private func cost(of charge: Charge) -> Double {
@@ -24,11 +24,12 @@ struct ChargingStatsView: View {
     private func prepare() async {
         let key = prepareKey
         guard preparedKey != key else { return }
+        prepared = false
         let charges = self.charges, drives = self.drives, stillPlugged = self.stillPlugged
         let stitched = await Task.detached(priority: .userInitiated) { () -> [ChargeGroup] in
             ChargeGroup.stitch(charges, drives: drives, stillPlugged: stillPlugged)
         }.value
-        guard !Task.isCancelled else { return }
+        guard !Task.isCancelled, key == prepareKey else { return }
         groups = stitched
         preparedKey = key
         prepared = true
@@ -226,12 +227,13 @@ struct PlaceChargesView: View {
     @State private var preparedKey: String? = nil
 
     private var prepareKey: String {
-        "\(name)|\(charges.count)|\(drives.count)|\(stillPlugged.count)"
+        "\(name)|\(ContentKey.charges(charges))|\(ContentKey.drives(drives))|\(ContentKey.ids(stillPlugged))"
     }
 
     private func prepare() async {
         let key = prepareKey
         guard preparedKey != key else { return }
+        prepared = false
         let name = self.name, charges = self.charges, drives = self.drives, stillPlugged = self.stillPlugged
         let stitched = await Task.detached(priority: .userInitiated) { () -> [ChargeGroup] in
             let unknown = String(localized: "Unknown location")
@@ -239,7 +241,7 @@ struct PlaceChargesView: View {
             return ChargeGroup.stitch(here, drives: drives, stillPlugged: stillPlugged)
                 .sorted { $0.startDate > $1.startDate }
         }.value
-        guard !Task.isCancelled else { return }
+        guard !Task.isCancelled, key == prepareKey else { return }
         groups = stitched
         run = stitched.map { DetailTarget.charge(ids: $0.parts.map(\.chargeId), address: $0.address) }
         preparedKey = key

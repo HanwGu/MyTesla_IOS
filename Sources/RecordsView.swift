@@ -39,7 +39,7 @@ struct RecordsView: View {
     @State private var computedKey: String? = nil
 
     private var recomputeKey: String {
-        "\(drives.count)|\(charges.count)|\(stillPlugged.count)|\(tessieCosts.count)|\(year.map { String($0) } ?? "all")"
+        "\(ContentKey.drives(drives))|\(ContentKey.charges(charges))|\(ContentKey.ids(stillPlugged))|\(ContentKey.costs(tessieCosts))|\(year.map { String($0) } ?? "all")"
     }
 
     private nonisolated static func route(_ drive: Drive) -> String {
@@ -206,19 +206,30 @@ struct RecordsView: View {
         .navigationBarTitleDisplayMode(.inline)
         .appBackButton()
         .task(id: recomputeKey) {
-            guard computedKey != recomputeKey else { return }
-            if peakPower.isEmpty {
-                peakPower = (try? await GrafanaClient(baseURL: grafanaURL).chargePeakPower(carID: carID)) ?? [:]
-            }
-            guard !Task.isCancelled else { return }
-            await recompute()
+            let key = recomputeKey
+            guard computedKey != key else { return }
+            prepared = false
+            // render with the peak power already at hand (empty on first open) while
+            // Grafana answers in parallel; a changed answer triggers one more pass
+            let currentPeak = peakPower
+            async let fetchedPeak: [Int: Double]? = fetchPeakPowerIfNeeded(currentPeak)
+            await recompute(key: key, peakPower: currentPeak)
+            let newPeak = await fetchedPeak
+            guard !Task.isCancelled, key == recomputeKey, let newPeak, newPeak != currentPeak else { return }
+            peakPower = newPeak
+            await recompute(key: key, peakPower: newPeak)
         }
     }
 
+    private func fetchPeakPowerIfNeeded(_ current: [Int: Double]) async -> [Int: Double]? {
+        guard current.isEmpty else { return nil }
+        return try? await GrafanaClient(baseURL: grafanaURL).chargePeakPower(carID: carID)
+    }
+
     // the stitch and the record scans run once per input change, off the main thread
-    private func recompute() async {
+    private func recompute(key: String, peakPower: [Int: Double]) async {
         let drives = self.drives, charges = self.charges, tessieCosts = self.tessieCosts,
-            stillPlugged = self.stillPlugged, peakPower = self.peakPower, year = self.year
+            stillPlugged = self.stillPlugged, year = self.year
         let calendar = Calendar.current
         let years = Set((drives.map(\.startDate) + charges.map(\.startDate))
             .map { calendar.component(.year, from: $0) }).sorted(by: >)
@@ -237,11 +248,11 @@ struct RecordsView: View {
             let charging = RecordsView.charging(scopedGroups, tessieCosts: tessieCosts, peakPower: peakPower)
             return RecordsComputation(driving: driving, charging: charging)
         }.value
-        guard !Task.isCancelled else { return }
+        guard !Task.isCancelled, key == recomputeKey else { return }
         self.years = years
         drivingRecords = result.driving
         chargingRecords = result.charging
-        computedKey = recomputeKey
+        computedKey = key
         prepared = true
     }
 

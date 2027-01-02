@@ -87,21 +87,34 @@ struct RangeMapView: View {
         .navigationBarTitleDisplayMode(.inline)
         .appBackButton()
         .task {
-            // the cache shows at once, the network answer can arrive when it arrives
+            // the cache shows at once; the two network lookups are independent, so both
+            // start now and each updates its own state as soon as it lands
             let key = ChargerCache.key(center, rangeKm)
             let cached = ChargerCache.load(key)
             if let cached { chargers = cached.chargers }
-            if cached == nil || cached?.stale == true {
-                if let fresh = try? await SuperchargeClient().sites(around: center, radiusKm: rangeKm),
-                   !fresh.isEmpty {
-                    chargers = fresh
-                    ChargerCache.save(fresh, key)
-                }
-            }
-            if detour == nil {
-                detour = try? await GrafanaClient(baseURL: grafanaURL).detourFactor(carID: carID)
-            }
+            async let detourLoad = loadDetourIfNeeded()
+            async let chargersLoad = loadChargersIfNeeded(cached: cached, key: key)
+            _ = await (detourLoad, chargersLoad)
         }
+    }
+
+    @discardableResult
+    private func loadDetourIfNeeded() async -> Bool {
+        guard detour == nil else { return false }
+        guard let value = try? await GrafanaClient(baseURL: grafanaURL).detourFactor(carID: carID),
+              !Task.isCancelled else { return false }
+        detour = value
+        return true
+    }
+
+    @discardableResult
+    private func loadChargersIfNeeded(cached: (chargers: [Supercharger], stale: Bool)?, key: String) async -> Bool {
+        guard cached == nil || cached?.stale == true else { return false }
+        guard let fresh = try? await SuperchargeClient().sites(around: center, radiusKm: rangeKm),
+              !fresh.isEmpty, !Task.isCancelled else { return false }
+        chargers = fresh
+        ChargerCache.save(fresh, key)
+        return true
     }
 
     // straight-line distance against the realistic ring

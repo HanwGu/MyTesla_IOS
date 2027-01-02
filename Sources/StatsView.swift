@@ -65,6 +65,7 @@ struct StatsView: View {
     @State private var error: String?
     @State private var partialFailure = false
     @State private var loadedKey: String?
+    @State private var loadGeneration = 0
     @State private var buckets: [StatBucket] = []
     @State private var customTotal = StatBucket(period: .now)
     @State private var statsGeneration = 0
@@ -228,28 +229,34 @@ struct StatsView: View {
     }
 
     private func load() async {
+        loadGeneration += 1
+        let generation = loadGeneration
+        let key = loadKey
         // an error in one fetch should not silently zero the other's columns
         async let d = api.drives(carID: carID)
         async let c = api.charges(carID: carID)
         var failure: String?
         do {
             let loaded = try await d
-            guard !Task.isCancelled else { return }
+            guard generation == loadGeneration, key == loadKey, !Task.isCancelled else { return }
             drives = loaded
             await rebuildStats()
+            guard generation == loadGeneration, key == loadKey, !Task.isCancelled else { return }
         } catch {
-            if Task.isCancelled { return }
+            guard generation == loadGeneration, key == loadKey, !Task.isCancelled else { return }
             failure = error.localizedDescription
         }
         do {
             let loaded = try await c
-            guard !Task.isCancelled else { return }
+            guard generation == loadGeneration, key == loadKey, !Task.isCancelled else { return }
             charges = loaded
             await rebuildStats()
+            guard generation == loadGeneration, key == loadKey, !Task.isCancelled else { return }
         } catch {
-            if Task.isCancelled { return }
+            guard generation == loadGeneration, key == loadKey, !Task.isCancelled else { return }
             failure = failure ?? error.localizedDescription
         }
+        guard generation == loadGeneration, key == loadKey, !Task.isCancelled else { return }
         if drives.isEmpty && charges.isEmpty {
             error = failure
             partialFailure = false
@@ -257,7 +264,7 @@ struct StatsView: View {
             error = nil
             partialFailure = failure != nil
         }
-        loadedKey = loadKey
+        loadedKey = key
         // the Grafana queries wait for the pages: they read the same database, and on a
         // slow host the heater scan held the drive pages past their timeout
         async let h = GrafanaClient(baseURL: grafanaURL).heaterDrives(carID: carID)
@@ -266,13 +273,15 @@ struct StatsView: View {
         let loadedHeaters = try? await h
         let loadedHeatedCharges = try? await hc
         let loadedPlugged = try? await p
-        guard !Task.isCancelled else { return }
+        guard generation == loadGeneration, key == loadKey, !Task.isCancelled else { return }
         heaterDrives = loadedHeaters ?? []
         heaterCharges = loadedHeatedCharges ?? []
         stillPlugged = loadedPlugged ?? []
         await rebuildStats()
-        tessieCosts = await TessieCosts.load(api: api, carID: carID, token: tessieToken, for: charges)
-        guard !Task.isCancelled else { return }
+        guard generation == loadGeneration, key == loadKey, !Task.isCancelled else { return }
+        let loadedCosts = await TessieCosts.load(api: api, carID: carID, token: tessieToken, for: charges)
+        guard generation == loadGeneration, key == loadKey, !Task.isCancelled else { return }
+        tessieCosts = loadedCosts
         await rebuildStats()
     }
 }
@@ -446,7 +455,7 @@ struct PeriodDetailView: View {
     @State private var preparedKey: String? = nil
 
     private var prepareKey: String {
-        "\(interval?.start.timeIntervalSince1970 ?? 0)|\(interval?.duration ?? 0)|\(drives.count)|\(charges.count)|\(tessieCosts.count)|\(stillPlugged.count)"
+        "\(interval?.start.timeIntervalSince1970 ?? 0)|\(interval?.duration ?? 0)|\(ContentKey.drives(drives))|\(ContentKey.charges(charges))|\(ContentKey.costs(tessieCosts))|\(ContentKey.ids(stillPlugged))"
     }
 
     init(interval: DateInterval?, title: String, finer: Calendar.Component,
@@ -529,6 +538,9 @@ struct PeriodDetailView: View {
     private func prepare() async {
         let key = prepareKey
         guard preparedKey != key else { return }
+        prepared = false
+        total = nil
+        comparison = nil
         let interval = self.interval, finer = self.finer, unit = self.unit, drives = self.drives,
             charges = self.charges, tessieCosts = self.tessieCosts, stillPlugged = self.stillPlugged
         let result = await Task.detached(priority: .userInitiated) { () -> PeriodComputation in
@@ -541,7 +553,7 @@ struct PeriodDetailView: View {
             }
             return PeriodComputation(buckets: buckets, total: total, comparison: comparison)
         }.value
-        guard !Task.isCancelled else { return }
+        guard !Task.isCancelled, key == prepareKey else { return }
         buckets = result.buckets
         total = result.total
         comparison = result.comparison
