@@ -236,6 +236,7 @@ struct ElevationPoint: Identifiable {
 struct ElevationStats {
     let floor: Double
     let ceiling: Double
+    // the metres climbed and the metres dropped, summed over the smoothed line
     let up: Double
     let down: Double
 

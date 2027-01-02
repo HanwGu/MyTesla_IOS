@@ -141,6 +141,7 @@ struct DashboardView: View {
         // first batch: the light lookups the main card needs. the heavy history scans
         // wait their turn so a slow single-core server is not hit by six at once
         async let name = grafana.marketingName(carID: carID)
+        // read every time: this one changes by the hour, the rest by the year
         async let heater = grafana.batteryHeaterNow(carID: carID)
         async let pack = TessiePackTemps.now(api: api, carID: carID, token: tessieToken)
         if marketingName == nil { marketingName = try? await name }
