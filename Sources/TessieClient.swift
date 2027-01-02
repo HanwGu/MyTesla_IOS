@@ -10,20 +10,37 @@ struct TessieClient {
         return d
     }()
 
-    private func get<T: Decodable>(_ path: String) async throws -> T {
+    private func get<T: Decodable>(_ path: String, logPath: String) async throws -> T {
         guard let url = URL(string: "https://api.tessie.com" + path) else { throw APIError.badURL }
         var request = Net.request(url)
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-        let (data, response) = try await Net.serverSession.data(for: request)
+        let started = Date()
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await Net.serverSession.data(for: request)
+        } catch {
+            DiagnosticsStore.shared.recordNetwork(path: logPath, started: started, status: nil,
+                                                  error: error, note: "tessie attempt 1")
+            throw error
+        }
+        let status = (response as? HTTPURLResponse)?.statusCode
+        DiagnosticsStore.shared.recordNetwork(path: logPath, started: started, status: status,
+                                              note: "tessie attempt 1")
         if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
             throw APIError.http(http.statusCode)
         }
-        return try Self.decoder.decode(T.self, from: data)
+        do {
+            return try Self.decoder.decode(T.self, from: data)
+        } catch {
+            DiagnosticsStore.shared.recordDecode(path: logPath, error: error, status: status)
+            throw error
+        }
     }
 
     // retired cars stay in the account forever; only the active ones matter here
     func vehicles() async throws -> [TessieVehicle] {
-        let payload: TessieVehiclesResponse = try await get("/vehicles?only_active=true")
+        let payload: TessieVehiclesResponse = try await get("/vehicles?only_active=true", logPath: "/vehicles")
         return payload.results ?? []
     }
 
@@ -36,7 +53,8 @@ struct TessieClient {
 
     func charges(vin: String, from: Date) async throws -> [TessieCharge] {
         let epoch = Int(from.timeIntervalSince1970)
-        let payload: TessieChargesResponse = try await get("/\(vin)/charges?from=\(epoch)")
+        let payload: TessieChargesResponse = try await get("/\(vin)/charges?from=\(epoch)",
+                                                           logPath: "/vehicle/charges")
         return payload.results ?? []
     }
 
@@ -48,7 +66,8 @@ struct TessieClient {
         let end = Int(to.timeIntervalSince1970.rounded(.up))
         let interval = max(30, (end - start) / 300)
         let payload: TessieStatesResponse = try await get(
-            "/\(vin)/states?from=\(start)&to=\(end)&interval=\(interval)&condense=false")
+            "/\(vin)/states?from=\(start)&to=\(end)&interval=\(interval)&condense=false",
+            logPath: "/vehicle/states")
         return (payload.results ?? []).compactMap(\.packTemp)
     }
 

@@ -104,7 +104,13 @@ struct StatsView: View {
                                                               component: component),
                                     customTotal: nil)
         }.value
-        guard generation == statsGeneration, !Task.isCancelled else { return }
+        guard generation == statsGeneration, !Task.isCancelled else {
+            if generation != statsGeneration {
+                DiagnosticsStore.shared.record(category: "guard", path: "StatsView.rebuild",
+                                               note: "dropped stale rebuild")
+            }
+            return
+        }
         if let total = result.customTotal {
             customTotal = total
         } else {
@@ -230,6 +236,13 @@ struct StatsView: View {
         }
     }
 
+    private func isStale(_ generation: Int, _ key: String) -> Bool {
+        guard generation != loadGeneration || key != loadKey else { return false }
+        DiagnosticsStore.shared.record(category: "guard", path: "StatsView.load",
+                                       note: "dropped stale result gen=\(generation)/\(loadGeneration)")
+        return true
+    }
+
     private func load() async {
         loadGeneration += 1
         let generation = loadGeneration
@@ -242,33 +255,39 @@ struct StatsView: View {
         var failure: String?
         do {
             let loaded = try await d
-            guard generation == loadGeneration, key == loadKey, !Task.isCancelled else { return }
+            guard !isStale(generation, key), !Task.isCancelled else { return }
             drives = loaded
             dataVersion &+= 1
             await rebuildStats()
-            guard generation == loadGeneration, key == loadKey, !Task.isCancelled else { return }
+            guard !isStale(generation, key), !Task.isCancelled else { return }
         } catch {
-            guard generation == loadGeneration, key == loadKey, !Task.isCancelled else { return }
+            guard !isStale(generation, key), !Task.isCancelled else { return }
             failure = error.localizedDescription
         }
         do {
             let loaded = try await c
-            guard generation == loadGeneration, key == loadKey, !Task.isCancelled else { return }
+            guard !isStale(generation, key), !Task.isCancelled else { return }
             charges = loaded
             dataVersion &+= 1
             await rebuildStats()
-            guard generation == loadGeneration, key == loadKey, !Task.isCancelled else { return }
+            guard !isStale(generation, key), !Task.isCancelled else { return }
         } catch {
-            guard generation == loadGeneration, key == loadKey, !Task.isCancelled else { return }
+            guard !isStale(generation, key), !Task.isCancelled else { return }
             failure = failure ?? error.localizedDescription
         }
-        guard generation == loadGeneration, key == loadKey, !Task.isCancelled else { return }
+        guard !isStale(generation, key), !Task.isCancelled else { return }
         if drives.isEmpty && charges.isEmpty {
             error = failure
             partialFailure = false
         } else {
             error = nil
             partialFailure = failure != nil
+        }
+        DiagnosticsStore.shared.record(category: "phase", path: "Stats",
+                                       note: "API complete drives=\(drives.count) charges=\(charges.count) failure=\(failure != nil)")
+        if let failure {
+            DiagnosticsStore.shared.record(category: "phase", path: "Stats",
+                                           note: "API partial failure: \(failure)", anchor: true)
         }
         // loadedKey is set only after Grafana and Tessie finish below, so a cancelled
         // load still triggers a reload when the view is entered again
@@ -280,19 +299,24 @@ struct StatsView: View {
         let loadedHeaters = try? await h
         let loadedHeatedCharges = try? await hc
         let loadedPlugged = try? await p
-        guard generation == loadGeneration, key == loadKey, !Task.isCancelled else { return }
+        guard !isStale(generation, key), !Task.isCancelled else { return }
         heaterDrives = loadedHeaters ?? []
         heaterCharges = loadedHeatedCharges ?? []
         stillPlugged = loadedPlugged ?? []
+        let grafanaFailures = [loadedHeaters, loadedHeatedCharges, loadedPlugged].filter { $0 == nil }.count
+        DiagnosticsStore.shared.record(category: "phase", path: "Stats",
+                                       note: "Grafana complete failures=\(grafanaFailures)")
         dataVersion &+= 1
         await rebuildStats()
-        guard generation == loadGeneration, key == loadKey, !Task.isCancelled else { return }
+        guard !isStale(generation, key), !Task.isCancelled else { return }
         let loadedCosts = await TessieCosts.load(api: api, carID: carID, token: tessieToken, for: charges)
-        guard generation == loadGeneration, key == loadKey, !Task.isCancelled else { return }
+        guard !isStale(generation, key), !Task.isCancelled else { return }
         tessieCosts = loadedCosts
         dataVersion &+= 1
         await rebuildStats()
-        guard generation == loadGeneration, key == loadKey, !Task.isCancelled else { return }
+        guard !isStale(generation, key), !Task.isCancelled else { return }
+        DiagnosticsStore.shared.record(category: "phase", path: "Stats",
+                                       note: "Tessie complete costs=\(loadedCosts.count)")
         loadedKey = key
     }
 }

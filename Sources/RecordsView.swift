@@ -224,7 +224,10 @@ struct RecordsView: View {
 
     private func fetchPeakPowerIfNeeded(_ current: [Int: Double]) async -> [Int: Double]? {
         guard current.isEmpty else { return nil }
-        return try? await GrafanaClient(baseURL: grafanaURL).chargePeakPower(carID: carID)
+        let value = try? await GrafanaClient(baseURL: grafanaURL).chargePeakPower(carID: carID)
+        DiagnosticsStore.shared.record(category: "phase", path: "Records",
+                                       note: "Grafana complete peakPower=\(value?.count ?? 0)")
+        return value
     }
 
     // the stitch and the record scans run once per input change, off the main thread

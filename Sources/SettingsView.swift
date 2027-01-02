@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 struct SettingsView: View {
     @AppStorage(Pref.server.key) private var serverURL = Pref.server.value
@@ -20,6 +21,9 @@ struct SettingsView: View {
     @State private var grafanaResult: String?
     @State private var tessieResult: String?
     @State private var replacingToken = false
+    @State private var diagnosticsEnabled = DiagnosticsStore.shared.isEnabled
+    @State private var shareText = ""
+    @State private var showingShare = false
 
     // the server field edits a draft: a write-through per keystroke would flip
     // Demo.isActive mid-word and RootView's id would throw the keyboard out
@@ -179,8 +183,37 @@ struct SettingsView: View {
                 }
 
                 Section {
+                    Toggle("Diagnostic logging", isOn: Binding(
+                        get: { diagnosticsEnabled },
+                        set: { enabled in
+                            diagnosticsEnabled = enabled
+                            DiagnosticsStore.shared.setEnabled(enabled)
+                        }
+                    ))
+                    Button("Export diagnostics") {
+                        shareText = DiagnosticsStore.shared.exportText()
+                        showingShare = true
+                    }
+                } header: {
+                    Text("Diagnostics")
+                } footer: {
+                    Text("Off by default. Keeps the last 500 events and 50 errors in memory only; nothing is written to disk, and tokens or query values are never recorded.")
+                }
+
+                Section {
                     NavigationLink("About EVLog") { AboutView() }
                 }
+
+                Section {
+                    Text(verbatim: AppInfo.summary)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .center)
+                        .listRowBackground(Color.clear)
+                }
+            }
+            .sheet(isPresented: $showingShare) {
+                ShareSheet(items: [shareText])
             }
             .navigationTitle("Settings")
             .toolbar {
@@ -249,4 +282,14 @@ struct SettingsView: View {
             tessieTokenVerified = false
         }
     }
+}
+
+private struct ShareSheet: UIViewControllerRepresentable {
+    let items: [Any]
+
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems: items, applicationActivities: nil)
+    }
+
+    func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
 }

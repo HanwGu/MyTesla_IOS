@@ -54,14 +54,32 @@ struct SuperchargeClient {
             throw APIError.badURL
         }
         let request = Net.request(url)
-
-        let (data, response) = try await Net.serverSession.data(for: request)
+        let started = Date()
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await Net.serverSession.data(for: request)
+        } catch {
+            DiagnosticsStore.shared.recordNetwork(path: url.path, started: started, status: nil,
+                                                  error: error, note: "supercharger attempt 1")
+            throw error
+        }
+        let status = (response as? HTTPURLResponse)?.statusCode
+        DiagnosticsStore.shared.recordNetwork(path: url.path, started: started, status: status,
+                                              note: "supercharger attempt 1")
         if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
             throw APIError.http(http.statusCode)
         }
 
         let origin = CLLocation(latitude: center.latitude, longitude: center.longitude)
-        return try JSONDecoder().decode([Site].self, from: data)
+        let sites: [Site]
+        do {
+            sites = try JSONDecoder().decode([Site].self, from: data)
+        } catch {
+            DiagnosticsStore.shared.recordDecode(path: url.path, error: error, status: status)
+            throw error
+        }
+        return sites
             .filter { $0.status == "OPEN" }
             .compactMap { site in
                 guard let gps = site.gps else { return nil }

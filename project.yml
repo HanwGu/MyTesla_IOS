@@ -28,6 +28,7 @@ targets:
         SWIFT_EMIT_LOC_STRINGS: YES
         MARKETING_VERSION: "4.2"
         CURRENT_PROJECT_VERSION: "1"
+        BUILD_COMMIT: "local"
         TARGETED_DEVICE_FAMILY: "1"
         INFOPLIST_KEY_CFBundleDisplayName: EVLog
         INFOPLIST_KEY_UIUserInterfaceStyle: Automatic
@@ -37,6 +38,7 @@ targets:
       properties:
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        BuildCommit: $(BUILD_COMMIT)
         UILaunchScreen: {}
         ITSAppUsesNonExemptEncryption: false
         UISupportedInterfaceOrientations:

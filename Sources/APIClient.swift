@@ -74,11 +74,15 @@ actor ResponseCache {
         let now = Date()
         pruneExpired(now)
         if let entry = cached[key], entry.expires > now, let value = entry.value as? T {
+            DiagnosticsStore.shared.record(category: "cache", path: "ResponseCache",
+                                           note: "hit \(cacheKind(key))")
             return value
         }
         if cached[key] != nil { cached[key] = nil }
         let startEpoch = epoch
         if let entry = running[key] {
+            DiagnosticsStore.shared.record(category: "cache", path: "ResponseCache",
+                                           note: "coalesced \(cacheKind(key))")
             let box = try await entry.task.value
             if let value = box.value as? T { return value }
         }
@@ -102,9 +106,20 @@ actor ResponseCache {
     }
 
     func invalidate() {
+        let cleared = cached.count
+        let active = running.count
         epoch += 1
         cached = [:]
         running = [:]
+        DiagnosticsStore.shared.record(category: "cache", path: "ResponseCache",
+                                       note: "invalidate cleared=\(cleared) running=\(active)")
+    }
+
+    private func cacheKind(_ key: String) -> String {
+        let parts = key.split(separator: "|", omittingEmptySubsequences: false)
+        if key.hasPrefix("api:"), parts.count >= 4 { return String(parts[3]) }
+        if key.hasPrefix("grafana:"), parts.count >= 2 { return String(parts[1]) }
+        return "entry"
     }
 
     private func pruneExpired(_ now: Date) {
@@ -139,10 +154,16 @@ final class ServerCheck {
         guard let url = URL(string: root + "/api/ping") else { return true }
         // a mistyped address should fail in seconds, not hold up the first screen for a minute
         let request = Net.request(url, timeout: min(Net.timeout, 5))
+        let started = Date()
         do {
-            _ = try await Net.serverSession.data(for: request)
+            let (_, response) = try await Net.serverSession.data(for: request)
+            let status = (response as? HTTPURLResponse)?.statusCode
+            DiagnosticsStore.shared.recordNetwork(path: "/api/ping", started: started, status: status,
+                                                  note: "probe reachable")
             return true
         } catch {
+            DiagnosticsStore.shared.recordNetwork(path: "/api/ping", started: started, status: nil,
+                                                  error: error, note: "probe unreachable")
             return false
         }
     }
@@ -159,7 +180,8 @@ struct APIClient {
         return d
     }()
 
-    private func get<T: Decodable>(_ path: String, timeout: TimeInterval? = nil) async throws -> T {
+    private func get<T: Decodable>(_ path: String, timeout: TimeInterval? = nil,
+                                   attempt: Int = 1) async throws -> T {
         if demo {
             return try Self.decoder.decode(Envelope<T>.self, from: Demo.payload(for: path)).data
         }
@@ -167,11 +189,28 @@ struct APIClient {
         if root.isEmpty { throw APIError.noServer }
         guard let url = URL(string: root + path) else { throw APIError.badURL }
         guard await ServerCheck.shared.reachable(root) else { throw APIError.unreachable }
-        let (data, response) = try await Net.serverSession.data(for: Net.request(url, timeout: timeout))
+        let started = Date()
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await Net.serverSession.data(for: Net.request(url, timeout: timeout))
+        } catch {
+            DiagnosticsStore.shared.recordNetwork(path: url.path, started: started, status: nil,
+                                                  error: error, note: "api attempt \(attempt)")
+            throw error
+        }
+        let status = (response as? HTTPURLResponse)?.statusCode
+        DiagnosticsStore.shared.recordNetwork(path: url.path, started: started, status: status,
+                                              note: "api attempt \(attempt)")
         if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
             throw APIError.http(http.statusCode)
         }
-        return try Self.decoder.decode(Envelope<T>.self, from: data).data
+        do {
+            return try Self.decoder.decode(Envelope<T>.self, from: data).data
+        } catch {
+            DiagnosticsStore.shared.recordDecode(path: url.path, error: error, status: status)
+            throw error
+        }
     }
 
     func cars() async throws -> [Car] {
@@ -193,8 +232,9 @@ struct APIClient {
     func drives(carID: Int, since: Date? = nil) async throws -> [Drive] {
         let key = cacheKey("drives", carID: carID, since: since)
         return try await ResponseCache.shared.value(for: key) {
-            try await self.pages(since: since, start: \.startDate) { page, timeout in
-                let payload: DrivesPayload = try await self.get("/api/v1/cars/\(carID)/drives?show=\(APIClient.pageSize)&page=\(page)" + APIClient.bound(since), timeout: timeout)
+            try await self.pages(since: since, start: \.startDate,
+                                 label: "/api/v1/cars/\(carID)/drives") { page, timeout, attempt in
+                let payload: DrivesPayload = try await self.get("/api/v1/cars/\(carID)/drives?show=\(APIClient.pageSize)&page=\(page)" + APIClient.bound(since), timeout: timeout, attempt: attempt)
                 return payload.drives.map { $0.metric(payload.units) }
             }
         }
@@ -215,32 +255,46 @@ struct APIClient {
     // so the bound is applied here too and paging stops where a page reaches past it.
     // a failed page is an error, not a silently shorter history, so callers never
     // cache a truncated result
-    private func pages<T>(since: Date?, start: KeyPath<T, Date>,
-                          fetch: (Int, TimeInterval) async throws -> [T]) async throws -> [T] {
+    private func pages<T>(since: Date?, start: KeyPath<T, Date>, label: String,
+                          fetch: (Int, TimeInterval, Int) async throws -> [T]) async throws -> [T] {
         var all: [T] = []
         var page = 1
-        while page <= 40 {
-            let batch = try await fetchPage(page, fetch: fetch)
-            all += batch
-            if batch.count < Self.pageSize { break }
-            if let since, let oldest = batch.last?[keyPath: start], oldest < since { break }
-            page += 1
+        do {
+            while page <= 40 {
+                let batch = try await fetchPage(page, fetch: fetch)
+                all += batch
+                if batch.count < Self.pageSize { break }
+                if let since, let oldest = batch.last?[keyPath: start], oldest < since { break }
+                page += 1
+            }
+        } catch {
+            DiagnosticsStore.shared.record(category: "phase", path: label,
+                                           note: "API pagination failed page=\(page): \(error.localizedDescription)",
+                                           anchor: true)
+            throw error
         }
-        guard let since else { return all }
-        return all.filter { $0[keyPath: start] >= since }
+        guard let since else {
+            DiagnosticsStore.shared.record(category: "phase", path: label,
+                                           note: "API pagination complete pages=\(page) rows=\(all.count)")
+            return all
+        }
+        let filtered = all.filter { $0[keyPath: start] >= since }
+        DiagnosticsStore.shared.record(category: "phase", path: label,
+                                       note: "API pagination complete pages=\(page) rows=\(filtered.count)")
+        return filtered
     }
 
     // retries share one page timeout instead of multiplying it: a fast reset can
     // try again, but a page that already waited the full timeout fails at once
     private func fetchPage<T>(_ page: Int,
-                              fetch: (Int, TimeInterval) async throws -> [T]) async throws -> [T] {
+                              fetch: (Int, TimeInterval, Int) async throws -> [T]) async throws -> [T] {
         let deadline = Date().addingTimeInterval(Net.timeout)
         var lastError: Error?
-        for _ in 0..<3 {
+        for attempt in 1...3 {
             let remaining = deadline.timeIntervalSinceNow
             if remaining <= 0.5 { break }
             do {
-                return try await fetch(page, remaining)
+                return try await fetch(page, remaining, attempt)
             } catch {
                 if Task.isCancelled { throw error }
                 lastError = error
@@ -273,8 +327,9 @@ struct APIClient {
     func charges(carID: Int, since: Date? = nil) async throws -> [Charge] {
         let key = cacheKey("charges", carID: carID, since: since)
         return try await ResponseCache.shared.value(for: key) {
-            let all: [Charge] = try await self.pages(since: since, start: \.startDate) { page, timeout in
-                let payload: ChargesPayload = try await self.get("/api/v1/cars/\(carID)/charges?show=\(APIClient.pageSize)&page=\(page)" + APIClient.bound(since), timeout: timeout)
+            let all: [Charge] = try await self.pages(since: since, start: \.startDate,
+                                                     label: "/api/v1/cars/\(carID)/charges") { page, timeout, attempt in
+                let payload: ChargesPayload = try await self.get("/api/v1/cars/\(carID)/charges?show=\(APIClient.pageSize)&page=\(page)" + APIClient.bound(since), timeout: timeout, attempt: attempt)
                 return payload.charges.map { $0.metric(payload.units) }
             }
             return all.filter { ($0.chargeEnergyAdded ?? 0) > 0 }

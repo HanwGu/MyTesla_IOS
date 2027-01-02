@@ -41,7 +41,19 @@ struct GrafanaClient {
         request.httpBody = try JSONSerialization.data(withJSONObject: [
             "queries": [["refId": "A", "datasource": ["uid": uid], "rawSql": sql, "format": "table"]],
         ])
-        let (data, response) = try await Net.serverSession.data(for: request)
+        let started = Date()
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await Net.serverSession.data(for: request)
+        } catch {
+            DiagnosticsStore.shared.recordNetwork(path: url.path, started: started, status: nil,
+                                                  error: error, note: "grafana query")
+            throw error
+        }
+        let status = (response as? HTTPURLResponse)?.statusCode
+        DiagnosticsStore.shared.recordNetwork(path: url.path, started: started, status: status,
+                                              note: "grafana query")
         try Self.checkStatus(response)
         return data
     }
@@ -77,7 +89,14 @@ struct GrafanaClient {
         where car_id = \(carID) and \(condition) \
         and mod(floor(extract(epoch from date))::bigint, \(sampleSeconds)) = 0 order by date
         """
-        let decoded = try await Self.decoder.decode(DSResponse.self, from: query(sql))
+        let data = try await query(sql)
+        let decoded: DSResponse
+        do {
+            decoded = try Self.decoder.decode(DSResponse.self, from: data)
+        } catch {
+            DiagnosticsStore.shared.recordDecode(path: "/api/ds/query", error: error)
+            throw error
+        }
         guard let values = decoded.results["A"]?.frames.first?.data.values, values.count >= 3 else { return [] }
 
         let count = values.map(\.count).min() ?? 0
@@ -98,7 +117,14 @@ struct GrafanaClient {
 
     // column-wise text answer - callers cast to text in the SQL
     func textColumns(_ sql: String) async throws -> [[String?]] {
-        let decoded = try await Self.decoder.decode(DSTextResponse.self, from: query(sql))
+        let data = try await query(sql)
+        let decoded: DSTextResponse
+        do {
+            decoded = try Self.decoder.decode(DSTextResponse.self, from: data)
+        } catch {
+            DiagnosticsStore.shared.recordDecode(path: "/api/ds/query", error: error)
+            throw error
+        }
         return decoded.results["A"]?.frames.first?.data.values ?? []
     }
 
@@ -110,9 +136,27 @@ struct GrafanaClient {
     private func datasourceUID() async throws -> String {
         let url = try endpoint("/api/datasources")
         return try await DatasourceCache.shared.uid(for: root) {
-            let (data, response) = try await Net.serverSession.data(for: Net.request(url))
+            let started = Date()
+            let data: Data
+            let response: URLResponse
+            do {
+                (data, response) = try await Net.serverSession.data(for: Net.request(url))
+            } catch {
+                DiagnosticsStore.shared.recordNetwork(path: url.path, started: started, status: nil,
+                                                      error: error, note: "grafana datasource")
+                throw error
+            }
+            let status = (response as? HTTPURLResponse)?.statusCode
+            DiagnosticsStore.shared.recordNetwork(path: url.path, started: started, status: status,
+                                                  note: "grafana datasource")
             try Self.checkStatus(response)
-            let sources = try JSONDecoder().decode([Datasource].self, from: data)
+            let sources: [Datasource]
+            do {
+                sources = try JSONDecoder().decode([Datasource].self, from: data)
+            } catch {
+                DiagnosticsStore.shared.recordDecode(path: url.path, error: error, status: status)
+                throw error
+            }
             guard let uid = sources.first(where: { $0.type.contains("postgres") })?.uid else {
                 throw APIError.http(404)
             }
@@ -144,10 +188,16 @@ private actor DatasourceCache {
 
     func uid(for root: String, fetch: @escaping @Sendable () async throws -> String) async throws -> String {
         let key = root.trimmingCharacters(in: CharacterSet(charactersIn: "/").union(.whitespacesAndNewlines))
-        if let entry = cached[key], entry.expires > Date() { return entry.uid }
+        if let entry = cached[key], entry.expires > Date() {
+            DiagnosticsStore.shared.record(category: "cache", path: "DatasourceCache", note: "hit")
+            return entry.uid
+        }
         if cached[key] != nil { cached[key] = nil }
         let startEpoch = epoch
-        if let entry = running[key] { return try await entry.task.value }
+        if let entry = running[key] {
+            DiagnosticsStore.shared.record(category: "cache", path: "DatasourceCache", note: "coalesced")
+            return try await entry.task.value
+        }
         nextToken += 1
         let token = nextToken
         let task = Task { try await fetch() }
@@ -170,6 +220,7 @@ private actor DatasourceCache {
         epoch += 1
         cached[key] = nil
         running[key] = nil
+        DiagnosticsStore.shared.record(category: "cache", path: "DatasourceCache", note: "invalidate")
     }
 }
 

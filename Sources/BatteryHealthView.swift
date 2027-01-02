@@ -64,6 +64,8 @@ struct BatteryHealthView: View {
             guard !Task.isCancelled else { return }
             times = (try? await grafana.levelTimes(carID: carID)) ?? []
             guard !Task.isCancelled else { return }
+            DiagnosticsStore.shared.record(category: "phase", path: "Battery",
+                                           note: "Grafana complete readings=\(readings.count) times=\(times.count)")
             loaded = true
         }
     }

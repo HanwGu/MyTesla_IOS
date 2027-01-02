@@ -122,6 +122,8 @@ struct CountryTimelineView: View {
             let groups = built.groups
             error = nil
             loaded = true
+            DiagnosticsStore.shared.record(category: "phase", path: "CountryTimeline",
+                                           note: "API complete drives=\(allDrives.count) charges=\(allCharges.count)")
             // the heater scan reads the same database as the pages, so it waits for them
             async let heaters = grafana.heaterDrives(carID: carID)
             async let heatedCharges = grafana.heaterCharges(carID: carID)
@@ -130,8 +132,14 @@ struct CountryTimelineView: View {
             guard !Task.isCancelled else { return }
             heaterDrives = answeredHeaters ?? []
             heaterCharges = answeredHeatedCharges ?? []
-            tessieCosts = await TessieCosts.load(api: api, carID: carID, token: tessieToken,
-                                                 for: groups.flatMap(\.parts))
+            let grafanaFailures = [answeredHeaters, answeredHeatedCharges].filter { $0 == nil }.count
+            DiagnosticsStore.shared.record(category: "phase", path: "CountryTimeline",
+                                           note: "Grafana complete failures=\(grafanaFailures)")
+            let loadedCosts = await TessieCosts.load(api: api, carID: carID, token: tessieToken,
+                                                     for: groups.flatMap(\.parts))
+            tessieCosts = loadedCosts
+            DiagnosticsStore.shared.record(category: "phase", path: "CountryTimeline",
+                                           note: "Tessie complete costs=\(loadedCosts.count)")
         } catch {
             if Task.isCancelled { return }
             if days.isEmpty { self.error = error.localizedDescription }

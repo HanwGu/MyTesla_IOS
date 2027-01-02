@@ -244,11 +244,24 @@ struct TimelineView: View {
             }
             return TimelineComputation(groups: groups, days: days, targets: run, targetIndex: at)
         }.value
-        guard generation == rebuildGeneration, !Task.isCancelled else { return }
+        guard generation == rebuildGeneration, !Task.isCancelled else {
+            if generation != rebuildGeneration {
+                DiagnosticsStore.shared.record(category: "guard", path: "TimelineView.rebuild",
+                                               note: "dropped stale rebuild")
+            }
+            return
+        }
         chargeGroups = result.groups
         days = result.days
         targets = result.targets
         targetIndex = result.targetIndex
+    }
+
+    private func isStale(_ generation: Int, _ key: String) -> Bool {
+        guard generation != loadGeneration || key != loadKey else { return false }
+        DiagnosticsStore.shared.record(category: "guard", path: "TimelineView.load",
+                                       note: "dropped stale result gen=\(generation)/\(loadGeneration)")
+        return true
     }
 
     private func load() async {
@@ -286,28 +299,32 @@ struct TimelineView: View {
             async let loadedUpdates = api.updates(carID: carID)
             let newDrives = try await loadedDrives
             let newCharges = try await loadedCharges
-            guard generation == loadGeneration, key == loadKey, !Task.isCancelled else { return }
+            guard !isStale(generation, key), !Task.isCancelled else { return }
             drives = newDrives
             charges = newCharges
             let loadedEfficiency = (try? await loadedCars)?.first { $0.carId == carID }?.carDetails?.efficiency
-            guard generation == loadGeneration, key == loadKey, !Task.isCancelled else { return }
+            guard !isStale(generation, key), !Task.isCancelled else { return }
             efficiency = loadedEfficiency
             let filteredUpdates = ((try? await loadedUpdates) ?? []).filter { update in
                 guard let start = update.startDate else { return false }
                 return since.map { start >= $0 } ?? true
             }
-            guard generation == loadGeneration, key == loadKey, !Task.isCancelled else { return }
+            guard !isStale(generation, key), !Task.isCancelled else { return }
             updates = filteredUpdates
             await rebuild()
-            guard generation == loadGeneration, key == loadKey, !Task.isCancelled else { return }
+            guard !isStale(generation, key), !Task.isCancelled else { return }
             error = nil
         } catch {
             // a period picked mid-load cancels this one, and that is not a failure to show
-            guard generation == loadGeneration, key == loadKey, !Task.isCancelled else { return }
+            guard !isStale(generation, key), !Task.isCancelled else { return }
             if days.isEmpty { self.error = error.localizedDescription }
+            DiagnosticsStore.shared.record(category: "phase", path: "Timeline",
+                                           note: "API failed: \(error.localizedDescription)", anchor: true)
         }
-        guard generation == loadGeneration, key == loadKey, !Task.isCancelled else { return }
+        guard !isStale(generation, key), !Task.isCancelled else { return }
         finishLoad()
+        DiagnosticsStore.shared.record(category: "phase", path: "Timeline",
+                                       note: "API complete drives=\(drives.count) charges=\(charges.count) updates=\(updates.count)")
         // loadedKey stays behind until Grafana and Tessie finish: a cancelled load must
         // still look unloaded so re-entering the tab runs the whole load again
         // the Grafana queries wait for the pages: they read the same database, and on a
@@ -323,18 +340,23 @@ struct TimelineView: View {
         // needs a rebuild
         let answeredColds = try? await colds
         let answeredPlugged = try? await plugged
-        guard generation == loadGeneration, key == loadKey, !Task.isCancelled else { return }
+        guard !isStale(generation, key), !Task.isCancelled else { return }
         // a failed query clears its set instead of leaving the previous period's marks
         heaterDrives = answeredHeaters ?? []
         heaterCharges = answeredHeatedCharges ?? []
         coldCharges = answeredColds
         stillPlugged = answeredPlugged ?? []
+        let grafanaFailures = [answeredHeaters, answeredHeatedCharges, answeredColds, answeredPlugged].filter { $0 == nil }.count
+        DiagnosticsStore.shared.record(category: "phase", path: "Timeline",
+                                       note: "Grafana complete failures=\(grafanaFailures)")
         if answeredColds != nil || answeredPlugged != nil { await rebuild() }
         // additive, never blocking — fails quietly if Tessie is out of reach
-        guard generation == loadGeneration, key == loadKey, !Task.isCancelled else { return }
+        guard !isStale(generation, key), !Task.isCancelled else { return }
         let loadedCosts = await TessieCosts.load(api: api, carID: carID, token: tessieToken, for: charges)
-        guard generation == loadGeneration, key == loadKey, !Task.isCancelled else { return }
+        guard !isStale(generation, key), !Task.isCancelled else { return }
         tessieCosts = loadedCosts
+        DiagnosticsStore.shared.record(category: "phase", path: "Timeline",
+                                       note: "Tessie complete costs=\(loadedCosts.count)")
         loadedKey = key
     }
 }

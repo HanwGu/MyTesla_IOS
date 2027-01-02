@@ -135,6 +135,8 @@ struct DashboardView: View {
             reachable = false
             if status == nil { self.error = error.localizedDescription }
         }
+        DiagnosticsStore.shared.record(category: "phase", path: "Overview",
+                                       note: "API complete reachable=\(reachable)")
         guard !Task.isCancelled else { return }
         // additive, never blocking - falls back on the trim code if Grafana is out of reach
         let grafana = GrafanaClient(baseURL: grafanaURL)
@@ -146,13 +148,16 @@ struct DashboardView: View {
         async let pack = TessiePackTemps.now(api: api, carID: carID, token: tessieToken)
         if marketingName == nil { marketingName = try? await name }
         batteryHeater = (try? await heater) ?? false
+        DiagnosticsStore.shared.record(category: "phase", path: "Overview", note: "Grafana complete")
         packTemp = await pack
+        DiagnosticsStore.shared.record(category: "phase", path: "Overview", note: "Tessie complete")
         guard !Task.isCancelled else { return }
         // second batch: one history scan at a time; the detail pages fetch the rest
         // (capacity readings, level times, detour factor) only when opened
         if batteryHealth == nil { batteryHealth = try? await grafana.batteryHealth(carID: carID) }
         guard !Task.isCancelled else { return }
         if countries.isEmpty { countries = (try? await grafana.countries(carID: carID)) ?? [] }
+        DiagnosticsStore.shared.record(category: "phase", path: "Overview", note: "Grafana complete detail")
     }
 }
 

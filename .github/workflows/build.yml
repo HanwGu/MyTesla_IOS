@@ -36,12 +36,14 @@ jobs:
 
       - name: Build unsigned archive
         run: |
+          BUILD_COMMIT=$(git rev-parse --short HEAD)
           xcodebuild -project EVLog.xcodeproj \
             -scheme EVLog \
             -configuration Release \
             -sdk iphoneos \
             -destination 'generic/platform=iOS' \
             -archivePath "$RUNNER_TEMP/EVLog.xcarchive" \
+            BUILD_COMMIT="$BUILD_COMMIT" \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
