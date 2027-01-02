@@ -1,6 +1,13 @@
 import SwiftUI
 import UIKit
 
+private struct TimelineComputation {
+    let groups: [ChargeGroup]
+    let days: [TimelineDay]
+    let targets: [DetailTarget]
+    let targetIndex: [String: Int]
+}
+
 // drives and charges come from the same API but in separate lists. here they sit in
 // one flow per day, where parking is the gap between two entries rather than
 // something with a source of its own. the segment picks whether the flow shows
@@ -31,6 +38,7 @@ struct TimelineView: View {
     @State private var tessieCosts: [Int: Double] = [:]
     @State private var error: String?
     @State private var loadedKey: String?
+    @State private var rebuildGeneration = 0
     // a count rather than a flag: a cancelled load and its successor overlap,
     // and the spinner should follow whoever is still running
     @State private var loadsInFlight = 0
@@ -123,11 +131,12 @@ struct TimelineView: View {
             }
             .refreshable {
                 ServerCheck.shared.forget()
+                await GrafanaClient.invalidateResponseCache()
                 await load()
             }
             .task(id: loadKey) { if loadedKey != loadKey { await load() } }
             .onChange(of: filter) { _, _ in
-                rebuild()
+                Task { await rebuild() }
                 // a fresh segment starts at the top, not somewhere down the other one's list
                 topRequests += 1
             }
@@ -209,23 +218,36 @@ struct TimelineView: View {
         }
     }
 
-    private func rebuild() {
-        chargeGroups = ChargeGroup.stitch(charges, drives: drives, stillPlugged: stillPlugged)
-        switch filter {
-        case .all: days = Timeline.build(drives: drives, chargeGroups: chargeGroups, updates: updates,
-                                         efficiency: efficiency, coldCharges: coldCharges)
-        case .drives: days = Timeline.group(drives.map(TimelineEntry.drive))
-        case .charges: days = Timeline.group(chargeGroups.map(TimelineEntry.charge))
-        }
-        var run: [DetailTarget] = []
-        var at: [String: Int] = [:]
-        for entry in days.flatMap(\.entries) {
-            guard let target = entry.target else { continue }
-            at[entry.id] = run.count
-            run.append(target)
-        }
-        targets = run
-        targetIndex = at
+    // the stitch and day grouping are pure CPU work over the whole history; build them
+    // off the main thread and keep only the newest answer when a filter changes mid-run
+    private func rebuild() async {
+        rebuildGeneration += 1
+        let generation = rebuildGeneration
+        let drives = self.drives, charges = self.charges, updates = self.updates, efficiency = self.efficiency,
+            coldCharges = self.coldCharges, stillPlugged = self.stillPlugged, filter = self.filter
+        let result = await Task.detached(priority: .userInitiated) { () -> TimelineComputation in
+            let groups = ChargeGroup.stitch(charges, drives: drives, stillPlugged: stillPlugged)
+            let days: [TimelineDay]
+            switch filter {
+            case .all: days = Timeline.build(drives: drives, chargeGroups: groups, updates: updates,
+                                             efficiency: efficiency, coldCharges: coldCharges)
+            case .drives: days = Timeline.group(drives.map(TimelineEntry.drive))
+            case .charges: days = Timeline.group(groups.map(TimelineEntry.charge))
+            }
+            var run: [DetailTarget] = []
+            var at: [String: Int] = [:]
+            for entry in days.flatMap(\.entries) {
+                guard let target = entry.target else { continue }
+                at[entry.id] = run.count
+                run.append(target)
+            }
+            return TimelineComputation(groups: groups, days: days, targets: run, targetIndex: at)
+        }.value
+        guard generation == rebuildGeneration, !Task.isCancelled else { return }
+        chargeGroups = result.groups
+        days = result.days
+        targets = result.targets
+        targetIndex = result.targetIndex
     }
 
     private func load() async {
@@ -238,13 +260,19 @@ struct TimelineView: View {
             async let loadedCars = api.cars()
             // the software updates are a side line: a failure there costs the rows, not the flow
             async let loadedUpdates = api.updates(carID: carID)
-            (drives, charges) = try await (loadedDrives, loadedCharges)
+            let newDrives = try await loadedDrives
+            let newCharges = try await loadedCharges
+            guard !Task.isCancelled else { loadsInFlight -= 1; return }
+            drives = newDrives
+            charges = newCharges
             efficiency = (try? await loadedCars)?.first { $0.carId == carID }?.carDetails?.efficiency
             updates = ((try? await loadedUpdates) ?? []).filter { update in
                 guard let start = update.startDate else { return false }
                 return since.map { start >= $0 } ?? true
             }
-            rebuild()
+            guard !Task.isCancelled else { loadsInFlight -= 1; return }
+            await rebuild()
+            guard !Task.isCancelled else { loadsInFlight -= 1; return }
             error = nil
         } catch {
             // a period picked mid-load cancels this one, and that is not a failure to show
@@ -257,19 +285,23 @@ struct TimelineView: View {
         // slow host the heater scan held the drive pages past their timeout. among
         // themselves they still run in parallel
         async let heaters = GrafanaClient(baseURL: grafanaURL).heaterDrives(carID: carID, since: since)
-        async let heatedCharges = GrafanaClient(baseURL: grafanaURL).heaterCharges(carID: carID)
-        async let colds = GrafanaClient(baseURL: grafanaURL).coldChargeStarts(carID: carID)
-        async let plugged = GrafanaClient(baseURL: grafanaURL).stillPluggedCharges(carID: carID)
-        heaterDrives = (try? await heaters) ?? []
-        heaterCharges = (try? await heatedCharges) ?? []
+        async let heatedCharges = GrafanaClient(baseURL: grafanaURL).heaterCharges(carID: carID, since: since)
+        async let colds = GrafanaClient(baseURL: grafanaURL).coldChargeStarts(carID: carID, since: since)
+        async let plugged = GrafanaClient(baseURL: grafanaURL).stillPluggedCharges(carID: carID, since: since)
+        let answeredHeaters = try? await heaters
+        let answeredHeatedCharges = try? await heatedCharges
         // park figures and joined charges are baked in at build time, so a late answer
         // needs a rebuild
         let answeredColds = try? await colds
         let answeredPlugged = try? await plugged
+        guard !Task.isCancelled else { return }
+        heaterDrives = answeredHeaters ?? []
+        heaterCharges = answeredHeatedCharges ?? []
         if let answeredColds { coldCharges = answeredColds }
         if let answeredPlugged { stillPlugged = answeredPlugged }
-        if answeredColds != nil || answeredPlugged != nil { rebuild() }
+        if answeredColds != nil || answeredPlugged != nil { await rebuild() }
         // additive, never blocking — fails quietly if Tessie is out of reach
+        guard !Task.isCancelled else { return }
         tessieCosts = await TessieCosts.load(api: api, carID: carID, token: tessieToken, for: charges)
     }
 }

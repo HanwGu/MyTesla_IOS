@@ -616,3 +616,20 @@ struct ChargerDetails: Decodable {
     let chargerPilotCurrent: Int?
     let chargerVoltage: Int?
 }
+
+// chart series arrive sorted by time, so the sample nearest a dragged date is a
+// binary search rather than a scan over every point
+func nearestSample<T>(_ items: [T], to date: Date, dateOf: (T) -> Date?) -> T? {
+    guard !items.isEmpty else { return nil }
+    var low = 0, high = items.count - 1
+    while low < high {
+        let mid = (low + high) / 2
+        if (dateOf(items[mid]) ?? .distantPast) < date { low = mid + 1 } else { high = mid }
+    }
+    let after = items[low]
+    guard low > 0 else { return after }
+    let before = items[low - 1]
+    let afterDate = dateOf(after) ?? .distantPast
+    let beforeDate = dateOf(before) ?? .distantPast
+    return abs(beforeDate.timeIntervalSince(date)) <= abs(afterDate.timeIntervalSince(date)) ? before : after
+}

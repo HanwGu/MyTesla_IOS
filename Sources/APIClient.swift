@@ -21,20 +21,13 @@ enum APIError: LocalizedError {
     }
 }
 
-// a mistyped LAN address should fail in seconds, not sit on the system's full sixty -
-// this session stays for the optional third-party clients that keep their old timeout
+// TeslaMate API, Grafana, Tessie, Superchargers and the reachability probe. Every
+// request carries the timeout chosen in Settings, so the session keeps a generous
+// ceiling that matches the largest choice there.
 enum Net {
-    static let session: URLSession = {
-        let config = URLSessionConfiguration.default
-        config.timeoutIntervalForRequest = 15
-        return URLSession(configuration: config)
-    }()
-
-    // TeslaMate API, Grafana and the reachability probe. Every request carries the
-    // timeout chosen in Settings, so the session keeps a generous ceiling.
     static let serverSession: URLSession = {
         let config = URLSessionConfiguration.default
-        config.timeoutIntervalForRequest = 600
+        config.timeoutIntervalForRequest = TimeInterval(Pref.requestTimeoutChoices.max() ?? 600)
         return URLSession(configuration: config)
     }()
 
@@ -48,6 +41,50 @@ enum Net {
         var request = URLRequest(url: url)
         request.timeoutInterval = timeout
         return request
+    }
+}
+
+// answers that several screens ask for in the same session: one cached copy per
+// key, with parallel lookups coalesced onto the first request. the TTL bounds how
+// long a slow or emulated server's answer can be reused before asking again.
+actor ResponseCache {
+    static let shared = ResponseCache()
+    private struct Box: @unchecked Sendable {
+        let value: Any
+    }
+    private struct Entry {
+        let value: Any
+        let expires: Date
+    }
+
+    private var cached: [String: Entry] = [:]
+    private var running: [String: Task<Box, Error>] = [:]
+
+    func value<T>(for key: String, ttl: TimeInterval = 120,
+                  fetch: @escaping @Sendable () async throws -> T) async throws -> T {
+        if let entry = cached[key], entry.expires > Date(), let value = entry.value as? T {
+            return value
+        }
+        if let task = running[key] {
+            let box = try await task.value
+            if let value = box.value as? T { return value }
+        }
+        let task = Task<Box, Error> { Box(value: try await fetch()) }
+        running[key] = task
+        do {
+            let box = try await task.value
+            guard let value = box.value as? T else { throw CancellationError() }
+            cached[key] = Entry(value: value, expires: Date().addingTimeInterval(ttl))
+            running[key] = nil
+            return value
+        } catch {
+            running[key] = nil
+            throw error
+        }
+    }
+
+    func invalidate() {
+        cached = [:]
     }
 }
 
@@ -129,10 +166,20 @@ struct APIClient {
 
     // everything since a date, or everything there is when no date is given
     func drives(carID: Int, since: Date? = nil) async throws -> [Drive] {
-        try await pages(since: since, start: \.startDate) { page in
-            let payload: DrivesPayload = try await get("/api/v1/cars/\(carID)/drives?show=\(Self.pageSize)&page=\(page)" + Self.bound(since))
-            return payload.drives.map { $0.metric(payload.units) }
+        let key = cacheKey("drives", carID: carID, since: since)
+        return try await ResponseCache.shared.value(for: key) {
+            try await self.pages(since: since, start: \.startDate) { page in
+                let payload: DrivesPayload = try await self.get("/api/v1/cars/\(carID)/drives?show=\(APIClient.pageSize)&page=\(page)" + APIClient.bound(since))
+                return payload.drives.map { $0.metric(payload.units) }
+            }
         }
+    }
+
+    // Stats, a country's timeline and an all-time timeline ask for the same history;
+    // the cache keeps one copy per server, car and lower bound so they share it
+    private func cacheKey(_ kind: String, carID: Int, since: Date?) -> String {
+        let bound = since.map { String(Int($0.timeIntervalSince1970)) } ?? "all"
+        return "\(baseURL)|\(carID)|\(demo)|\(kind)|\(bound)"
     }
 
     private static let pageSize = 500
@@ -189,11 +236,14 @@ struct APIClient {
     // plug-ins that never delivered anything have nothing to show and inflate the
     // charge count. TeslaMate's own dashboards drop them the same way
     func charges(carID: Int, since: Date? = nil) async throws -> [Charge] {
-        let all: [Charge] = try await pages(since: since, start: \.startDate) { page in
-            let payload: ChargesPayload = try await get("/api/v1/cars/\(carID)/charges?show=\(Self.pageSize)&page=\(page)" + Self.bound(since))
-            return payload.charges.map { $0.metric(payload.units) }
+        let key = cacheKey("charges", carID: carID, since: since)
+        return try await ResponseCache.shared.value(for: key) {
+            let all: [Charge] = try await self.pages(since: since, start: \.startDate) { page in
+                let payload: ChargesPayload = try await self.get("/api/v1/cars/\(carID)/charges?show=\(APIClient.pageSize)&page=\(page)" + APIClient.bound(since))
+                return payload.charges.map { $0.metric(payload.units) }
+            }
+            return all.filter { ($0.chargeEnergyAdded ?? 0) > 0 }
         }
-        return all.filter { ($0.chargeEnergyAdded ?? 0) > 0 }
     }
 
     func charge(carID: Int, chargeID: Int) async throws -> Charge {

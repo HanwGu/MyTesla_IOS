@@ -1,5 +1,25 @@
 import SwiftUI
 
+struct Record: Identifiable, @unchecked Sendable {
+    enum Target {
+        case detail(DetailTarget)
+        case day(Date)
+    }
+
+    let title: String
+    let value: String
+    let detail: String
+    var tint: Color = .primary
+    let target: Target
+
+    var id: String { title }
+}
+
+private struct RecordsComputation: Sendable {
+    let driving: [Record]
+    let charging: [Record]
+}
+
 // the records are the ones in the Records table of jheredianet's Usage Stats
 // dashboard, for all time or one year at a time
 struct RecordsView: View {
@@ -12,52 +32,35 @@ struct RecordsView: View {
     @AppStorage(Pref.grafana.key) private var grafanaURL = Pref.grafana.value
     @State private var year: Int?
     @State private var peakPower: [Int: Double] = [:]
+    @State private var years: [Int] = []
+    @State private var drivingRecords: [Record] = []
+    @State private var chargingRecords: [Record] = []
+    @State private var prepared = false
+    @State private var computedKey: String? = nil
 
-    struct Record: Identifiable {
-        enum Target {
-            case detail(DetailTarget)
-            case day(Date)
-        }
-
-        let title: String
-        let value: String
-        let detail: String
-        var tint: Color = .primary
-        let target: Target
-
-        var id: String { title }
+    private var recomputeKey: String {
+        "\(drives.count)|\(charges.count)|\(stillPlugged.count)|\(tessieCosts.count)|\(year.map { String($0) } ?? "all")"
     }
 
-    private var years: [Int] {
-        let calendar = Calendar.current
-        let dates = drives.map(\.startDate) + charges.map(\.startDate)
-        return Set(dates.map { calendar.component(.year, from: $0) }).sorted(by: >)
-    }
-
-    private func inScope(_ date: Date) -> Bool {
-        guard let year else { return true }
-        return Calendar.current.component(.year, from: date) == year
-    }
-
-    private static func route(_ drive: Drive) -> String {
+    private nonisolated static func route(_ drive: Drive) -> String {
         let places = [drive.startAddress, drive.endAddress].compactMap { $0 }
         return ([Fmt.date(drive.startDate)] + (places.isEmpty ? [] : [places.joined(separator: " → ")]))
             .joined(separator: " · ")
     }
 
-    private static func place(_ group: ChargeGroup) -> String {
+    private nonisolated static func place(_ group: ChargeGroup) -> String {
         [Fmt.date(group.startDate), group.address].compactMap { $0 }.joined(separator: " · ")
     }
 
-    private static func target(_ drive: Drive) -> Record.Target {
+    private nonisolated static func target(_ drive: Drive) -> Record.Target {
         .detail(.drive(id: drive.driveId, day: drive.startDate))
     }
 
-    private static func target(_ group: ChargeGroup) -> Record.Target {
+    private nonisolated static func target(_ group: ChargeGroup) -> Record.Target {
         .detail(.charge(ids: group.parts.map(\.chargeId), address: group.address))
     }
 
-    static func driving(_ drives: [Drive]) -> [Record] {
+    nonisolated static func driving(_ drives: [Drive]) -> [Record] {
         let done = drives.filter { $0.endDate != nil && $0.distance > 0 }
         var records: [Record] = []
 
@@ -114,7 +117,7 @@ struct RecordsView: View {
     }
 
     // charges as the timeline lists them, top-ups on the same cable joined into one
-    static func charging(_ groups: [ChargeGroup], tessieCosts: [Int: Double], peakPower: [Int: Double]) -> [Record] {
+    nonisolated static func charging(_ groups: [ChargeGroup], tessieCosts: [Int: Double], peakPower: [Int: Double]) -> [Record] {
         let done = groups.filter { $0.endDate != nil }
         var records: [Record] = []
 
@@ -155,54 +158,91 @@ struct RecordsView: View {
     }
 
     var body: some View {
-        let groups = ChargeGroup.stitch(charges, drives: drives, stillPlugged: stillPlugged)
-            .filter { inScope($0.startDate) }
-        let driving = Self.driving(drives.filter { inScope($0.startDate) })
-        let charging = Self.charging(groups, tessieCosts: tessieCosts, peakPower: peakPower)
         List {
-            if years.count > 1 {
+            if !prepared {
                 Section {
-                    Picker("Period", selection: $year) {
-                        Text("All time").tag(Int?.none)
-                        ForEach(years, id: \.self) { year in
-                            Text(verbatim: String(year)).tag(Int?.some(year))
+                    ProgressView().frame(maxWidth: .infinity)
+                }
+            } else {
+                if years.count > 1 {
+                    Section {
+                        Picker("Period", selection: $year) {
+                            Text("All time").tag(Int?.none)
+                            ForEach(years, id: \.self) { year in
+                                Text(verbatim: String(year)).tag(Int?.some(year))
+                            }
                         }
+                        .pickerStyle(.segmented)
+                        .listRowInsets(EdgeInsets())
+                        .listRowBackground(Color.clear)
                     }
-                    .pickerStyle(.segmented)
-                    .listRowInsets(EdgeInsets())
-                    .listRowBackground(Color.clear)
                 }
-            }
-            if driving.isEmpty && charging.isEmpty {
-                ContentUnavailableView("No records yet", systemImage: "trophy")
-            }
-            if !driving.isEmpty {
-                Section {
-                    rows(driving)
-                } header: {
-                    Text("Driving")
-                } footer: {
-                    Text(verbatim: Units.miles
-                        ? String(localized: "The most efficient drive counts drives of 6.2 to 31.1 miles, the most efficient long drive those of 31.1 miles or more, the coldest and the hottest those of at least 3.1 miles.")
-                        : String(localized: "The most efficient drive counts drives of 10 to 50 km, the most efficient long drive those of 50 km or more, the coldest and the hottest those of at least 5 km."))
+                if drivingRecords.isEmpty && chargingRecords.isEmpty {
+                    ContentUnavailableView("No records yet", systemImage: "trophy")
                 }
-            }
-            if !charging.isEmpty {
-                Section {
-                    rows(charging)
-                } header: {
-                    Text("Charging")
-                } footer: {
-                    Text("A charge is counted the way the timeline shows it, with top-ups on the same cable joined. The cheapest per kWh counts charges of at least 5 kWh that have a cost.")
+                if !drivingRecords.isEmpty {
+                    Section {
+                        rows(drivingRecords)
+                    } header: {
+                        Text("Driving")
+                    } footer: {
+                        Text(verbatim: Units.miles
+                            ? String(localized: "The most efficient drive counts drives of 6.2 to 31.1 miles, the most efficient long drive those of 31.1 miles or more, the coldest and the hottest those of at least 3.1 miles.")
+                            : String(localized: "The most efficient drive counts drives of 10 to 50 km, the most efficient long drive those of 50 km or more, the coldest and the hottest those of at least 5 km."))
+                    }
+                }
+                if !chargingRecords.isEmpty {
+                    Section {
+                        rows(chargingRecords)
+                    } header: {
+                        Text("Charging")
+                    } footer: {
+                        Text("A charge is counted the way the timeline shows it, with top-ups on the same cable joined. The cheapest per kWh counts charges of at least 5 kWh that have a cost.")
+                    }
                 }
             }
         }
         .navigationTitle("Personal records")
         .navigationBarTitleDisplayMode(.inline)
         .appBackButton()
-        .task {
-            peakPower = (try? await GrafanaClient(baseURL: grafanaURL).chargePeakPower(carID: carID)) ?? [:]
+        .task(id: recomputeKey) {
+            guard computedKey != recomputeKey else { return }
+            if peakPower.isEmpty {
+                peakPower = (try? await GrafanaClient(baseURL: grafanaURL).chargePeakPower(carID: carID)) ?? [:]
+            }
+            guard !Task.isCancelled else { return }
+            await recompute()
         }
+    }
+
+    // the stitch and the record scans run once per input change, off the main thread
+    private func recompute() async {
+        let drives = self.drives, charges = self.charges, tessieCosts = self.tessieCosts,
+            stillPlugged = self.stillPlugged, peakPower = self.peakPower, year = self.year
+        let calendar = Calendar.current
+        let years = Set((drives.map(\.startDate) + charges.map(\.startDate))
+            .map { calendar.component(.year, from: $0) }).sorted(by: >)
+        let result = await Task.detached(priority: .userInitiated) { () -> RecordsComputation in
+            let groups = ChargeGroup.stitch(charges, drives: drives, stillPlugged: stillPlugged)
+            let scopedGroups: [ChargeGroup]
+            let scopedDrives: [Drive]
+            if let year {
+                scopedGroups = groups.filter { calendar.component(.year, from: $0.startDate) == year }
+                scopedDrives = drives.filter { calendar.component(.year, from: $0.startDate) == year }
+            } else {
+                scopedGroups = groups
+                scopedDrives = drives
+            }
+            let driving = RecordsView.driving(scopedDrives)
+            let charging = RecordsView.charging(scopedGroups, tessieCosts: tessieCosts, peakPower: peakPower)
+            return RecordsComputation(driving: driving, charging: charging)
+        }.value
+        guard !Task.isCancelled else { return }
+        self.years = years
+        drivingRecords = result.driving
+        chargingRecords = result.charging
+        computedKey = recomputeKey
+        prepared = true
     }
 
     @ViewBuilder

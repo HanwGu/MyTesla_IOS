@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       ref:
-        description: 'Branch, tag or SHA to build'
+        description: 'Branch to build: dev (default), custom or master'
         required: true
         default: 'dev'
         type: string
@@ -20,6 +20,11 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.event.inputs.ref }}
+
+      - name: Show build target
+        run: |
+          echo "Building branch: ${{ github.event.inputs.ref }}"
+          git rev-parse --short HEAD
 
       - name: Install XcodeGen
         run: brew install xcodegen

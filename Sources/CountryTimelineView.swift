@@ -1,5 +1,12 @@
 import SwiftUI
 
+private struct CountryTimelineComputation {
+    let days: [TimelineDay]
+    let targets: [DetailTarget]
+    let targetIndex: [String: Int]
+    let groups: [ChargeGroup]
+}
+
 // a country row leads here: the drives that ended there and the charges there, in the
 // timeline's own rows. parking is left out - between two entries in one country the car
 // may well have been in another
@@ -88,30 +95,45 @@ struct CountryTimelineView: View {
             async let drives = api.drives(carID: carID)
             async let charges = api.charges(carID: carID)
             let (here, allDrives, allCharges) = try await (ids, drives, charges)
-            let drivesHere = allDrives.filter { here.drives.contains($0.driveId) }
-            // joined the way the timeline joins, then kept when the stretch is in the country
-            let groups = ChargeGroup.stitch(allCharges, drives: allDrives, stillPlugged: (try? await plugged) ?? [])
-                .filter { group in group.parts.contains { here.charges.contains($0.chargeId) } }
-            days = Timeline.group(drivesHere.map(TimelineEntry.drive) + groups.map(TimelineEntry.charge))
-            var run: [DetailTarget] = []
-            var at: [String: Int] = [:]
-            for entry in days.flatMap(\.entries) {
-                guard let target = entry.target else { continue }
-                at[entry.id] = run.count
-                run.append(target)
-            }
-            targets = run
-            targetIndex = at
+            let pluggedIDs = (try? await plugged) ?? []
+            let countryDrives = here.drives
+            let countryCharges = here.charges
+            // the history pages are shared through ResponseCache; the join and grouping
+            // still cost CPU, so they run off the main thread
+            let built = await Task.detached(priority: .userInitiated) { () -> CountryTimelineComputation in
+                let drivesHere = allDrives.filter { countryDrives.contains($0.driveId) }
+                // joined the way the timeline joins, then kept when the stretch is in the country
+                let groups = ChargeGroup.stitch(allCharges, drives: allDrives, stillPlugged: pluggedIDs)
+                    .filter { group in group.parts.contains { countryCharges.contains($0.chargeId) } }
+                let days = Timeline.group(drivesHere.map(TimelineEntry.drive) + groups.map(TimelineEntry.charge))
+                var run: [DetailTarget] = []
+                var at: [String: Int] = [:]
+                for entry in days.flatMap(\.entries) {
+                    guard let target = entry.target else { continue }
+                    at[entry.id] = run.count
+                    run.append(target)
+                }
+                return CountryTimelineComputation(days: days, targets: run, targetIndex: at, groups: groups)
+            }.value
+            guard !Task.isCancelled else { return }
+            days = built.days
+            targets = built.targets
+            targetIndex = built.targetIndex
+            let groups = built.groups
             error = nil
             loaded = true
             // the heater scan reads the same database as the pages, so it waits for them
             async let heaters = grafana.heaterDrives(carID: carID)
             async let heatedCharges = grafana.heaterCharges(carID: carID)
-            heaterDrives = (try? await heaters) ?? []
-            heaterCharges = (try? await heatedCharges) ?? []
+            let answeredHeaters = try? await heaters
+            let answeredHeatedCharges = try? await heatedCharges
+            guard !Task.isCancelled else { return }
+            heaterDrives = answeredHeaters ?? []
+            heaterCharges = answeredHeatedCharges ?? []
             tessieCosts = await TessieCosts.load(api: api, carID: carID, token: tessieToken,
                                                  for: groups.flatMap(\.parts))
         } catch {
+            if Task.isCancelled { return }
             if days.isEmpty { self.error = error.localizedDescription }
             loaded = true
         }

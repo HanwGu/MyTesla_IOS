@@ -3,8 +3,12 @@ import SwiftUI
 
 struct BatteryHealthView: View {
     let health: BatteryHealth?
-    var readings: [CapacityReading] = []
-    var times: [LevelTime] = []
+    let carID: Int
+
+    @AppStorage(Pref.grafana.key) private var grafanaURL = Pref.grafana.value
+    @State private var readings: [CapacityReading] = []
+    @State private var times: [LevelTime] = []
+    @State private var loaded = false
 
     var body: some View {
         ScrollView {
@@ -51,6 +55,17 @@ struct BatteryHealthView: View {
         .navigationTitle("Battery")
         .navigationBarTitleDisplayMode(.inline)
         .appBackButton()
+        .task {
+            // the overview tile only needs the health summary; the two history charts
+            // are fetched when this page is opened, one query after the other
+            guard !loaded, health != nil else { return }
+            let grafana = GrafanaClient(baseURL: grafanaURL)
+            readings = (try? await grafana.capacityReadings(carID: carID)) ?? []
+            guard !Task.isCancelled else { return }
+            times = (try? await grafana.levelTimes(carID: carID)) ?? []
+            guard !Task.isCancelled else { return }
+            loaded = true
+        }
     }
 }
 

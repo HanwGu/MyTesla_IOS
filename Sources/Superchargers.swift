@@ -53,10 +53,9 @@ struct SuperchargeClient {
         guard let url = URL(string: "https://supercharge.info/service/supercharge/allSites") else {
             throw APIError.badURL
         }
-        var request = URLRequest(url: url)
-        request.timeoutInterval = 30
+        let request = Net.request(url)
 
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await Net.serverSession.data(for: request)
         if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
             throw APIError.http(http.statusCode)
         }

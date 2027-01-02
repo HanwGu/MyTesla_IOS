@@ -6,14 +6,32 @@ struct ChargingStatsView: View {
     var tessieCosts: [Int: Double] = [:]
     var stillPlugged: Set<Int> = []
 
+    // the counts go by charges joined the way the timeline joins them, so a day on the
+    // cable is one charge here too. sums come out the same from either list
+    @State private var groups: [ChargeGroup] = []
+    @State private var prepared = false
+    @State private var preparedKey: String? = nil
+
+    private var prepareKey: String {
+        "\(charges.count)|\(drives.count)|\(stillPlugged.count)"
+    }
+
     private func cost(of charge: Charge) -> Double {
         charge.displayCost ?? tessieCosts[charge.chargeId] ?? 0
     }
 
-    // the counts go by charges joined the way the timeline joins them, so a day on the
-    // cable is one charge here too. sums come out the same from either list
-    private var groups: [ChargeGroup] {
-        ChargeGroup.stitch(charges, drives: drives, stillPlugged: stillPlugged)
+    // the stitch walks the whole history, so build it once off the main thread
+    private func prepare() async {
+        let key = prepareKey
+        guard preparedKey != key else { return }
+        let charges = self.charges, drives = self.drives, stillPlugged = self.stillPlugged
+        let stitched = await Task.detached(priority: .userInitiated) { () -> [ChargeGroup] in
+            ChargeGroup.stitch(charges, drives: drives, stillPlugged: stillPlugged)
+        }.value
+        guard !Task.isCancelled else { return }
+        groups = stitched
+        preparedKey = key
+        prepared = true
     }
 
     // MARK: - Costs
@@ -98,87 +116,95 @@ struct ChargingStatsView: View {
     }
 
     var body: some View {
-        List {
-            if totalCost > 0 {
-                Section {
-                    LabeledContent(String(localized: "Total")) {
-                        Text(verbatim: Fmt.cost(totalCost))
-                            .monospacedDigit()
+        Group {
+            if prepared {
+                List {
+                    if totalCost > 0 {
+                        Section {
+                            LabeledContent(String(localized: "Total")) {
+                                Text(verbatim: Fmt.cost(totalCost))
+                                    .monospacedDigit()
+                            }
+                            SplitBar(left: costSum(ac), right: costSum(dc), leftLabel: "AC", rightLabel: "DC")
+                            LabeledContent(String(localized: "Per kWh")) {
+                                (Text(verbatim: Fmt.cost(perKwh(ac), decimals: 2)).foregroundColor(.green)
+                                    + Text(verbatim: " / ").foregroundColor(.secondary)
+                                    + Text(verbatim: Fmt.cost(perKwh(dc), decimals: 2)).foregroundColor(.red))
+                                    .monospacedDigit()
+                            }
+                            if let costPer100 {
+                                LabeledContent(Units.miles ? String(localized: "Per 100 mi") : String(localized: "Per 100 km")) {
+                                    Text(verbatim: Fmt.cost(costPer100, decimals: 2))
+                                        .monospacedDigit()
+                                }
+                            }
+                        } header: {
+                            Text("Costs")
+                        } footer: {
+                            if unpricedCount > 0 {
+                                Text("\(unpricedCount) of \(groups.count) charges have no recorded cost and count as free.")
+                            }
+                        }
                     }
-                    SplitBar(left: costSum(ac), right: costSum(dc), leftLabel: "AC", rightLabel: "DC")
-                    LabeledContent(String(localized: "Per kWh")) {
-                        (Text(verbatim: Fmt.cost(perKwh(ac), decimals: 2)).foregroundColor(.green)
-                            + Text(verbatim: " / ").foregroundColor(.secondary)
-                            + Text(verbatim: Fmt.cost(perKwh(dc), decimals: 2)).foregroundColor(.red))
-                            .monospacedDigit()
+
+                    Section {
+                        ForEach(topByEnergy) { place in
+                            NavigationLink(value: StatsRoute.place(place.name)) {
+                                PlaceRow(name: place.name, detail: "\(place.count)", value: Fmt.kwh(place.energy), tint: .green)
+                            }
+                        }
+                    } header: {
+                        Text("Most energy")
                     }
-                    if let costPer100 {
-                        LabeledContent(Units.miles ? String(localized: "Per 100 mi") : String(localized: "Per 100 km")) {
-                            Text(verbatim: Fmt.cost(costPer100, decimals: 2))
+
+                    if !topByCost.isEmpty {
+                        Section {
+                            ForEach(topByCost) { place in
+                                NavigationLink(value: StatsRoute.place(place.name)) {
+                                    PlaceRow(name: place.name, detail: Fmt.kwh(place.energy), value: Fmt.cost(place.cost), tint: .blue)
+                                }
+                            }
+                        } header: {
+                            Text("Most expensive")
+                        }
+                    }
+
+                    Section {
+                        SplitBar(left: energy(ac), right: energy(dc), leftLabel: "AC", rightLabel: "DC")
+                        LabeledContent(String(localized: "Energy")) {
+                            Text(verbatim: "\(Fmt.kwh(energy(ac))) / \(Fmt.kwh(energy(dc)))")
                                 .monospacedDigit()
                         }
-                    }
-                } header: {
-                    Text("Costs")
-                } footer: {
-                    if unpricedCount > 0 {
-                        Text("\(unpricedCount) of \(groups.count) charges have no recorded cost and count as free.")
-                    }
-                }
-            }
-
-            Section {
-                ForEach(topByEnergy) { place in
-                    NavigationLink(value: StatsRoute.place(place.name)) {
-                        PlaceRow(name: place.name, detail: "\(place.count)", value: Fmt.kwh(place.energy), tint: .green)
-                    }
-                }
-            } header: {
-                Text("Most energy")
-            }
-
-            if !topByCost.isEmpty {
-                Section {
-                    ForEach(topByCost) { place in
-                        NavigationLink(value: StatsRoute.place(place.name)) {
-                            PlaceRow(name: place.name, detail: Fmt.kwh(place.energy), value: Fmt.cost(place.cost), tint: .blue)
+                        LabeledContent(String(localized: "Time")) {
+                            Text(verbatim: "\(Fmt.duration(minutes(ac))) / \(Fmt.duration(minutes(dc)))")
+                                .monospacedDigit()
                         }
+                        LabeledContent(String(localized: "Charges")) {
+                            Text(verbatim: "\(groups.filter { !$0.isDC }.count) / \(groups.filter(\.isDC).count)")
+                                .monospacedDigit()
+                        }
+                    } header: {
+                        Text("AC / DC")
                     }
-                } header: {
-                    Text("Most expensive")
-                }
-            }
 
-            Section {
-                SplitBar(left: energy(ac), right: energy(dc), leftLabel: "AC", rightLabel: "DC")
-                LabeledContent(String(localized: "Energy")) {
-                    Text(verbatim: "\(Fmt.kwh(energy(ac))) / \(Fmt.kwh(energy(dc)))")
-                        .monospacedDigit()
+                    Section {
+                        Heatmap(grid: heat, days: orderedDays)
+                            .listRowInsets(EdgeInsets(top: 12, leading: 12, bottom: 12, trailing: 12))
+                    } header: {
+                        Text("When you charge")
+                    } footer: {
+                        Text("Energy added per weekday and hour, across every charge.")
+                    }
                 }
-                LabeledContent(String(localized: "Time")) {
-                    Text(verbatim: "\(Fmt.duration(minutes(ac))) / \(Fmt.duration(minutes(dc)))")
-                        .monospacedDigit()
-                }
-                LabeledContent(String(localized: "Charges")) {
-                    Text(verbatim: "\(groups.filter { !$0.isDC }.count) / \(groups.filter(\.isDC).count)")
-                        .monospacedDigit()
-                }
-            } header: {
-                Text("AC / DC")
-            }
-
-            Section {
-                Heatmap(grid: heat, days: orderedDays)
-                    .listRowInsets(EdgeInsets(top: 12, leading: 12, bottom: 12, trailing: 12))
-            } header: {
-                Text("When you charge")
-            } footer: {
-                Text("Energy added per weekday and hour, across every charge.")
+            } else {
+                ProgressView()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
         .navigationTitle("Charging statistics")
         .navigationBarTitleDisplayMode(.inline)
         .appBackButton()
+        .task(id: prepareKey) { await prepare() }
     }
 }
 
@@ -194,34 +220,59 @@ struct PlaceChargesView: View {
     var stillPlugged: Set<Int> = []
 
     // the same filter the ranking was built from, joined the way the timeline joins
-    private var groups: [ChargeGroup] {
-        let unknown = String(localized: "Unknown location")
-        let here = charges.filter { ($0.address ?? unknown) == name }
-        return ChargeGroup.stitch(here, drives: drives, stillPlugged: stillPlugged)
-            .sorted { $0.startDate > $1.startDate }
+    @State private var groups: [ChargeGroup] = []
+    @State private var run: [DetailTarget] = []
+    @State private var prepared = false
+    @State private var preparedKey: String? = nil
+
+    private var prepareKey: String {
+        "\(name)|\(charges.count)|\(drives.count)|\(stillPlugged.count)"
+    }
+
+    private func prepare() async {
+        let key = prepareKey
+        guard preparedKey != key else { return }
+        let name = self.name, charges = self.charges, drives = self.drives, stillPlugged = self.stillPlugged
+        let stitched = await Task.detached(priority: .userInitiated) { () -> [ChargeGroup] in
+            let unknown = String(localized: "Unknown location")
+            let here = charges.filter { ($0.address ?? unknown) == name }
+            return ChargeGroup.stitch(here, drives: drives, stillPlugged: stillPlugged)
+                .sorted { $0.startDate > $1.startDate }
+        }.value
+        guard !Task.isCancelled else { return }
+        groups = stitched
+        run = stitched.map { DetailTarget.charge(ids: $0.parts.map(\.chargeId), address: $0.address) }
+        preparedKey = key
+        prepared = true
     }
 
     var body: some View {
-        let groups = groups
-        let run = groups.map { DetailTarget.charge(ids: $0.parts.map(\.chargeId), address: $0.address) }
-        List {
-            Section {
-                ChargeSummaryCard(title: "Total", groups: groups, tessieCosts: tessieCosts)
-                    .listRowInsets(EdgeInsets())
-                    .listRowBackground(Color.clear)
-            }
-            Section {
-                ForEach(Array(groups.enumerated()), id: \.element.id) { i, group in
-                    NavigationLink(value: DetailRoute(targets: run, index: i)) {
-                        ChargeRow(group: group, tessieCosts: tessieCosts, showsPlace: false,
-                                  heaterUsed: group.parts.contains { heaterCharges.contains($0.chargeId) })
+        Group {
+            if prepared {
+                List {
+                    Section {
+                        ChargeSummaryCard(title: "Total", groups: groups, tessieCosts: tessieCosts)
+                            .listRowInsets(EdgeInsets())
+                            .listRowBackground(Color.clear)
+                    }
+                    Section {
+                        ForEach(Array(groups.enumerated()), id: \.element.id) { i, group in
+                            NavigationLink(value: DetailRoute(targets: run, index: i)) {
+                                ChargeRow(group: group, tessieCosts: tessieCosts, showsPlace: false,
+                                          heaterUsed: group.parts.contains { heaterCharges.contains($0.chargeId) })
+                            }
+                        }
                     }
                 }
+            } else {
+                ProgressView()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
         .navigationTitle(name)
         .navigationBarTitleDisplayMode(.inline)
         .appBackButton()
+        .task(id: prepareKey) { await prepare() }
     }
 }
 

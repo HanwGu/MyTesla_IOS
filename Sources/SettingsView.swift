@@ -107,7 +107,7 @@ struct SettingsView: View {
                 } header: {
                     Text(verbatim: "Connection")
                 } footer: {
-                    Text("How long to wait for TeslaMate API and Grafana. Raise this on a slow or emulated server; 60 seconds is the default.")
+                    Text("How long to wait for TeslaMate API, Grafana and the other online lookups. Raise this on a slow or emulated server; 60 seconds is the default.")
                 }
 
                 if cars.count > 1 {
@@ -221,6 +221,7 @@ struct SettingsView: View {
     private func testGrafana() async {
         do {
             await GrafanaClient.invalidateDatasourceCache(for: grafanaURL)
+            await GrafanaClient.invalidateResponseCache()
             try await GrafanaClient(baseURL: grafanaURL, demo: false).test()
             grafanaResult = String(localized: "✓ Connected – Grafana can read the TeslaMate database")
         } catch {

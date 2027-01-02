@@ -4,16 +4,19 @@ import MapKit
 struct RangeMapView: View {
     let center: CLLocationCoordinate2D
     let rangeKm: Double
-    // road kilometres spent per kilometre as the crow flies, from own drives
-    var detour: Double
+    let carID: Int
 
+    @AppStorage(Pref.grafana.key) private var grafanaURL = Pref.grafana.value
     @State private var camera: MapCameraPosition
     @State private var chargers: [Supercharger] = []
+    // road kilometres spent per kilometre as the crow flies, from own drives;
+    // 1.4 until the on-demand answer lands
+    @State private var detour: Double? = nil
 
-    init(center: CLLocationCoordinate2D, rangeKm: Double, detour: Double) {
+    init(center: CLLocationCoordinate2D, rangeKm: Double, carID: Int) {
         self.center = center
         self.rangeKm = rangeKm
-        self.detour = detour
+        self.carID = carID
         _camera = State(initialValue: .region(MKCoordinateRegion(
             center: center,
             latitudinalMeters: rangeKm * 2600,
@@ -21,7 +24,7 @@ struct RangeMapView: View {
         )))
     }
 
-    private var realistic: Double { rangeKm / max(detour, 1) }
+    private var realistic: Double { rangeKm / max(detour ?? 1.4, 1) }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -69,9 +72,10 @@ struct RangeMapView: View {
                         .foregroundStyle(.secondary)
                 }
                 // a ratio, so the figure is the same in miles
+                let shown = detour ?? 1.4
                 Text(verbatim: Units.miles
-                    ? String(localized: "Roads are not straight. Your own drives cover \(Fmt.number(detour)) mi of road per mile in a straight line, so the filled circle is the honest one.")
-                    : String(localized: "Roads are not straight. Your own drives cover \(Fmt.number(detour)) km of road per kilometre in a straight line, so the filled circle is the honest one."))
+                    ? String(localized: "Roads are not straight. Your own drives cover \(Fmt.number(shown)) mi of road per mile in a straight line, so the filled circle is the honest one.")
+                    : String(localized: "Roads are not straight. Your own drives cover \(Fmt.number(shown)) km of road per kilometre in a straight line, so the filled circle is the honest one."))
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -87,11 +91,15 @@ struct RangeMapView: View {
             let key = ChargerCache.key(center, rangeKm)
             let cached = ChargerCache.load(key)
             if let cached { chargers = cached.chargers }
-            guard cached == nil || cached?.stale == true else { return }
-            if let fresh = try? await SuperchargeClient().sites(around: center, radiusKm: rangeKm),
-               !fresh.isEmpty {
-                chargers = fresh
-                ChargerCache.save(fresh, key)
+            if cached == nil || cached?.stale == true {
+                if let fresh = try? await SuperchargeClient().sites(around: center, radiusKm: rangeKm),
+                   !fresh.isEmpty {
+                    chargers = fresh
+                    ChargerCache.save(fresh, key)
+                }
+            }
+            if detour == nil {
+                detour = try? await GrafanaClient(baseURL: grafanaURL).detourFactor(carID: carID)
             }
         }
     }

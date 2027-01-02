@@ -148,7 +148,7 @@ struct ChargeDetailView: View {
     // stands in a pause showing the power from before it
     private var scrubSample: ChargeCurve.Sample? {
         guard let heldDate, !curve.isEmpty else { return nil }
-        return curve.min { abs($0.date.timeIntervalSince(heldDate)) < abs($1.date.timeIntervalSince(heldDate)) }
+        return nearestSample(curve, to: heldDate) { $0.date }
     }
 
     // cost editing is per process in TeslaMate, so the link only fits a single charge

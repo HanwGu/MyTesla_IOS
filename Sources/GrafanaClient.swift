@@ -12,8 +12,15 @@ struct GrafanaClient {
     var demo: Bool = Demo.isActive
     private static let decoder = JSONDecoder()
 
-    private var root: String {
+    var root: String {
         baseURL.trimmingCharacters(in: CharacterSet(charactersIn: "/").union(.whitespacesAndNewlines))
+    }
+
+    // the server is part of every key so a changed Grafana address never reads the
+    // answers cached for another one
+    func cacheKey(_ kind: String, carID: Int, since: Date? = nil) -> String {
+        let bound = since.map { String(Int($0.timeIntervalSince1970)) } ?? "all"
+        return "\(root)|\(kind)|\(carID)|\(bound)"
     }
 
     private func endpoint(_ path: String) throws -> URL {
@@ -55,6 +62,11 @@ struct GrafanaClient {
     static func invalidateDatasourceCache(for baseURL: String) async {
         let root = baseURL.trimmingCharacters(in: CharacterSet(charactersIn: "/").union(.whitespacesAndNewlines))
         await DatasourceCache.shared.invalidate(root)
+    }
+
+    // a pull to refresh should see fresh answers rather than the session's copies
+    static func invalidateResponseCache() async {
+        await ResponseCache.shared.invalidate()
     }
 
     func positions(carID: Int, condition: String, sampleSeconds: Int) async throws -> [TrackPoint] {

@@ -1,5 +1,16 @@
 import SwiftUI
 
+private struct StatsComputation {
+    let buckets: [StatBucket]
+    let customTotal: StatBucket?
+}
+
+private struct PeriodComputation {
+    let buckets: [StatBucket]
+    let total: StatBucket
+    let comparison: PeriodComparison?
+}
+
 struct StatsView: View {
     let api: APIClient
     let carID: Int
@@ -56,6 +67,7 @@ struct StatsView: View {
     @State private var loadedKey: String?
     @State private var buckets: [StatBucket] = []
     @State private var customTotal = StatBucket(period: .now)
+    @State private var statsGeneration = 0
 
     // changing server, car or Tessie key in settings should invalidate the tab's
     // cache — a newly entered key otherwise stayed hidden until a pull to refresh
@@ -70,15 +82,31 @@ struct StatsView: View {
     }
 
     // StatBucket.build sorts and stitches every charge; recompute only when its
-    // inputs change instead of on every SwiftUI body evaluation
-    private func rebuildStats() {
-        if granularity == .custom {
-            let days = StatBucket.build(drives: drives, charges: charges, tessieCosts: tessieCosts,
-                                        stillPlugged: stillPlugged, component: .day, within: customSpan)
-            customTotal = StatBucket.sum(days, period: customSpan.start)
+    // inputs change, and off the main thread so a long history does not stall the UI
+    private func rebuildStats() async {
+        statsGeneration += 1
+        let generation = statsGeneration
+        let drives = self.drives, charges = self.charges, tessieCosts = self.tessieCosts,
+            stillPlugged = self.stillPlugged, span = customSpan
+        let isCustom = granularity == .custom
+        let component = granularity.component
+        let result = await Task.detached(priority: .userInitiated) { () -> StatsComputation in
+            if isCustom {
+                let days = StatBucket.build(drives: drives, charges: charges, tessieCosts: tessieCosts,
+                                            stillPlugged: stillPlugged, component: .day, within: span)
+                return StatsComputation(buckets: [], customTotal: StatBucket.sum(days, period: span.start))
+            }
+            return StatsComputation(buckets: StatBucket.build(drives: drives, charges: charges,
+                                                              tessieCosts: tessieCosts,
+                                                              stillPlugged: stillPlugged,
+                                                              component: component),
+                                    customTotal: nil)
+        }.value
+        guard generation == statsGeneration, !Task.isCancelled else { return }
+        if let total = result.customTotal {
+            customTotal = total
         } else {
-            buckets = StatBucket.build(drives: drives, charges: charges, tessieCosts: tessieCosts,
-                                       stillPlugged: stillPlugged, component: granularity.component)
+            buckets = result.buckets
         }
     }
 
@@ -189,12 +217,13 @@ struct StatsView: View {
             .navigationTitle("Statistics")
             .refreshable {
                 ServerCheck.shared.forget()
+                await GrafanaClient.invalidateResponseCache()
                 await load()
             }
             .task(id: loadKey) { if loadedKey != loadKey { await load() } }
-            .onChange(of: granularity) { _, _ in rebuildStats() }
-            .onChange(of: customFrom) { _, _ in rebuildStats() }
-            .onChange(of: customTo) { _, _ in rebuildStats() }
+            .onChange(of: granularity) { _, _ in Task { await rebuildStats() } }
+            .onChange(of: customFrom) { _, _ in Task { await rebuildStats() } }
+            .onChange(of: customTo) { _, _ in Task { await rebuildStats() } }
         }
     }
 
@@ -203,8 +232,24 @@ struct StatsView: View {
         async let d = api.drives(carID: carID)
         async let c = api.charges(carID: carID)
         var failure: String?
-        do { drives = try await d; rebuildStats() } catch { failure = error.localizedDescription }
-        do { charges = try await c; rebuildStats() } catch { failure = failure ?? error.localizedDescription }
+        do {
+            let loaded = try await d
+            guard !Task.isCancelled else { return }
+            drives = loaded
+            await rebuildStats()
+        } catch {
+            if Task.isCancelled { return }
+            failure = error.localizedDescription
+        }
+        do {
+            let loaded = try await c
+            guard !Task.isCancelled else { return }
+            charges = loaded
+            await rebuildStats()
+        } catch {
+            if Task.isCancelled { return }
+            failure = failure ?? error.localizedDescription
+        }
         if drives.isEmpty && charges.isEmpty {
             error = failure
             partialFailure = false
@@ -218,12 +263,17 @@ struct StatsView: View {
         async let h = GrafanaClient(baseURL: grafanaURL).heaterDrives(carID: carID)
         async let hc = GrafanaClient(baseURL: grafanaURL).heaterCharges(carID: carID)
         async let p = GrafanaClient(baseURL: grafanaURL).stillPluggedCharges(carID: carID)
-        heaterDrives = (try? await h) ?? []
-        heaterCharges = (try? await hc) ?? []
-        stillPlugged = (try? await p) ?? []
-        rebuildStats()
+        let loadedHeaters = try? await h
+        let loadedHeatedCharges = try? await hc
+        let loadedPlugged = try? await p
+        guard !Task.isCancelled else { return }
+        heaterDrives = loadedHeaters ?? []
+        heaterCharges = loadedHeatedCharges ?? []
+        stillPlugged = loadedPlugged ?? []
+        await rebuildStats()
         tessieCosts = await TessieCosts.load(api: api, carID: carID, token: tessieToken, for: charges)
-        rebuildStats()
+        guard !Task.isCancelled else { return }
+        await rebuildStats()
     }
 }
 
@@ -389,29 +439,43 @@ struct PeriodDetailView: View {
     // the calendar unit the period is one of, nil for a picked span
     var unit: Calendar.Component?
 
-    private var buckets: [StatBucket] {
-        StatBucket.build(drives: drives, charges: charges, tessieCosts: tessieCosts, stillPlugged: stillPlugged,
-                         component: finer, within: interval)
+    @State private var buckets: [StatBucket] = []
+    @State private var total: StatBucket? = nil
+    @State private var comparison: PeriodComparison? = nil
+    @State private var prepared = false
+    @State private var preparedKey: String? = nil
+
+    private var prepareKey: String {
+        "\(interval?.start.timeIntervalSince1970 ?? 0)|\(interval?.duration ?? 0)|\(drives.count)|\(charges.count)|\(tessieCosts.count)|\(stillPlugged.count)"
     }
 
-    private var total: StatBucket {
-        StatBucket.sum(buckets, period: interval?.start ?? .now)
-    }
-
-    private var comparison: PeriodComparison? {
-        guard let interval else { return nil }
-        return PeriodComparison(interval: interval, unit: unit, drives: drives, charges: charges,
-                                tessieCosts: tessieCosts, stillPlugged: stillPlugged)
+    init(interval: DateInterval?, title: String, finer: Calendar.Component,
+         drives: [Drive], charges: [Charge], tessieCosts: [Int: Double],
+         stillPlugged: Set<Int> = [], unit: Calendar.Component? = nil) {
+        self.interval = interval
+        self.title = title
+        self.finer = finer
+        self.drives = drives
+        self.charges = charges
+        self.tessieCosts = tessieCosts
+        self.stillPlugged = stillPlugged
+        self.unit = unit
     }
 
     var body: some View {
         List {
-            Section {
-                StatBucketRow(bucket: total, title: title)
-            } header: {
-                Text("Total")
+            if let total {
+                Section {
+                    StatBucketRow(bucket: total, title: title)
+                } header: {
+                    Text("Total")
+                }
+            } else {
+                Section {
+                    ProgressView().frame(maxWidth: .infinity)
+                }
             }
-            if let comparison {
+            if let comparison, let total {
                 Section {
                     Grid(alignment: .trailing, horizontalSpacing: 16, verticalSpacing: 8) {
                         GridRow {
@@ -425,8 +489,8 @@ struct PeriodDetailView: View {
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                         .minimumScaleFactor(0.75)
-                        change(String(localized: "Distance"), comparison) { $0.distance }
-                        change(String(localized: "Energy"), comparison) { $0.energyConsumed }
+                        change(String(localized: "Distance"), comparison, total) { $0.distance }
+                        change(String(localized: "Energy"), comparison, total) { $0.energyConsumed }
                     }
                 } header: {
                     Text("Compared with")
@@ -438,26 +502,54 @@ struct PeriodDetailView: View {
                     }
                 }
             }
-            Section {
-                ForEach(buckets) { bucket in
-                    if finer == .day {
-                        NavigationLink(value: StatsRoute.day(bucket.period)) {
+            if prepared {
+                Section {
+                    ForEach(buckets) { bucket in
+                        if finer == .day {
+                            NavigationLink(value: StatsRoute.day(bucket.period)) {
+                                StatBucketRow(bucket: bucket, component: finer)
+                            }
+                        } else {
                             StatBucketRow(bucket: bucket, component: finer)
                         }
-                    } else {
-                        StatBucketRow(bucket: bucket, component: finer)
                     }
+                } header: {
+                    finer == .month ? Text("By month") : Text("By day")
                 }
-            } header: {
-                finer == .month ? Text("By month") : Text("By day")
             }
         }
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
         .appBackButton()
+        .task(id: prepareKey) { await prepare() }
     }
 
-    private func change(_ label: String, _ comparison: PeriodComparison,
+    // the period's buckets and its comparison are pure functions of the history;
+    // build them once off the main thread instead of on every body evaluation
+    private func prepare() async {
+        let key = prepareKey
+        guard preparedKey != key else { return }
+        let interval = self.interval, finer = self.finer, unit = self.unit, drives = self.drives,
+            charges = self.charges, tessieCosts = self.tessieCosts, stillPlugged = self.stillPlugged
+        let result = await Task.detached(priority: .userInitiated) { () -> PeriodComputation in
+            let buckets = StatBucket.build(drives: drives, charges: charges, tessieCosts: tessieCosts,
+                                           stillPlugged: stillPlugged, component: finer, within: interval)
+            let total = StatBucket.sum(buckets, period: interval?.start ?? .now)
+            let comparison = interval.flatMap {
+                PeriodComparison(interval: $0, unit: unit, drives: drives, charges: charges,
+                                 tessieCosts: tessieCosts, stillPlugged: stillPlugged)
+            }
+            return PeriodComputation(buckets: buckets, total: total, comparison: comparison)
+        }.value
+        guard !Task.isCancelled else { return }
+        buckets = result.buckets
+        total = result.total
+        comparison = result.comparison
+        preparedKey = key
+        prepared = true
+    }
+
+    private func change(_ label: String, _ comparison: PeriodComparison, _ total: StatBucket,
                         _ value: @escaping (StatBucket) -> Double?) -> some View {
         GridRow {
             Text(verbatim: label)

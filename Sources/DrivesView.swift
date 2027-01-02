@@ -54,11 +54,13 @@ struct DriveDetailView: View {
     @State private var scrubPoints: [DrivePoint] = []
     @State private var series: [SpeedPoint] = []
     @State private var elevation: [ElevationPoint] = []
+    @State private var elevationStats: ElevationStats? = nil
+    @State private var regenKWh: Double? = nil
+    @State private var heaterUsed = false
 
     private var scrubPoint: DrivePoint? {
         guard let heldDate, !scrubPoints.isEmpty else { return nil }
-        return scrubPoints
-            .min { abs($0.date!.timeIntervalSince(heldDate)) < abs($1.date!.timeIntervalSince(heldDate)) }
+        return nearestSample(scrubPoints, to: heldDate) { $0.date }
     }
 
     var body: some View {
@@ -94,8 +96,9 @@ struct DriveDetailView: View {
                     if series.count > 2 {
                         SpeedChart(series: series, selection: $scrubDate, marker: heldDate, label: scrubPoint.map(scrubLabel))
                     }
-                    if elevation.count > 2 {
-                        ElevationChart(series: elevation, selection: $scrubDate, marker: heldDate)
+                    if elevation.count > 2, let elevationStats {
+                        ElevationChart(series: elevation, stats: elevationStats,
+                                       selection: $scrubDate, marker: heldDate)
                     }
 
                     LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible())], spacing: 12) {
@@ -105,7 +108,7 @@ struct DriveDetailView: View {
                             leading: .init(icon: "bolt.fill", title: String(localized: "Energy (net)"),
                                            value: Fmt.energy(drive.energyConsumedNet), tint: .orange),
                             trailing: .init(icon: "arrow.counterclockwise", title: String(localized: "Regen"),
-                                            value: Fmt.energy(drive.regenKWh), tint: .green))
+                                            value: Fmt.energy(regenKWh), tint: .green))
                         StatTile(icon: "bolt.car.fill", title: String(localized: "Consumption"), value: Fmt.consumption(drive.consumptionWhPerKm), tint: .purple)
                         StatTile(icon: "leaf.fill", title: String(localized: "Efficiency"), value: Fmt.pct(drive.efficiencyPct, decimals: 0),
                                  tint: CarState.efficiencyColor(drive.efficiencyPct),
@@ -113,7 +116,7 @@ struct DriveDetailView: View {
                         StatTile(icon: "gauge.with.dots.needle.67percent", title: String(localized: "Max / avg"), value: Fmt.speedPair(drive.speedMax, drive.speedAvg), tint: .orange)
                         StatTile(icon: "battery.75percent", title: String(localized: "Battery"), value: Fmt.battery(drive.batteryDetails) ?? "–", tint: .green)
                         StatTile(icon: "thermometer.medium", title: String(localized: "Outside temp"), value: Fmt.temp(drive.outsideTempAvg), tint: .teal)
-                        if drive.batteryHeaterUsed {
+                        if heaterUsed {
                             StatTile(icon: "heat.waves", title: String(localized: "Battery heater"),
                                      value: String(localized: "On during the drive"), tint: .red, valueTint: .red)
                         }
@@ -142,9 +145,16 @@ struct DriveDetailView: View {
                 guard let lat = p.latitude, let lon = p.longitude else { return nil }
                 return CLLocationCoordinate2D(latitude: lat, longitude: lon)
             }
-            scrubPoints = points.filter { $0.date != nil && $0.latitude != nil && $0.longitude != nil }
+            scrubPoints = points
+                .filter { $0.date != nil && $0.latitude != nil && $0.longitude != nil }
+                .sorted { ($0.date ?? .distantPast) < ($1.date ?? .distantPast) }
             series = Self.buildSeries(points)
             elevation = Self.buildElevation(points)
+            elevationStats = ElevationStats(elevation)
+            // the derived figures scan or sort every point; read them once per load
+            // instead of on every body evaluation during scrubbing
+            regenKWh = loaded.regenKWh
+            heaterUsed = loaded.batteryHeaterUsed
         } catch {
             self.error = error.localizedDescription
         }
@@ -222,41 +232,55 @@ struct ElevationPoint: Identifiable {
     var id: Date { date }
 }
 
+// the elevation chart's range and totals are fixed once the smoothed series is built
+struct ElevationStats {
+    let floor: Double
+    let ceiling: Double
+    let up: Double
+    let down: Double
+
+    init?(_ series: [ElevationPoint]) {
+        guard let first = series.first else { return nil }
+        var low = first.metres, high = first.metres
+        var up = 0.0, down = 0.0
+        var previous = first
+        for point in series.dropFirst() {
+            low = min(low, point.metres)
+            high = max(high, point.metres)
+            let delta = point.metres - previous.metres
+            if delta > 0 { up += delta } else { down -= delta }
+            previous = point
+        }
+        floor = low
+        ceiling = high
+        self.up = up
+        self.down = down
+    }
+}
+
 struct ElevationChart: View {
     let series: [ElevationPoint]
+    let stats: ElevationStats
     @Binding var selection: Date?
     var marker: Date?
 
-    private var floor: Double { series.map(\.metres).min() ?? 0 }
-    private var ceiling: Double { series.map(\.metres).max() ?? 0 }
-
-    // the metres climbed and the metres dropped, summed over the smoothed line
-    private var climb: (up: Double, down: Double) {
-        var up = 0.0, down = 0.0
-        for (a, b) in zip(series, series.dropFirst()) {
-            let delta = b.metres - a.metres
-            if delta > 0 { up += delta } else { down -= delta }
-        }
-        return (up, down)
-    }
-
     // what the two add up to: how much higher or lower the drive ended than it began
     private var net: String {
-        let value = climb.up - climb.down
+        let value = stats.up - stats.down
         let sign = value.rounded() > 0 ? "+" : value.rounded() < 0 ? "\u{2212}" : "\u{00B1}"
         return sign + Fmt.altitude(abs(value))
     }
 
     private var atMarker: Double? {
         guard let marker else { return nil }
-        return series.min { abs($0.date.timeIntervalSince(marker)) < abs($1.date.timeIntervalSince(marker)) }?.metres
+        return nearestSample(series, to: marker) { $0.date }?.metres
     }
 
     var body: some View {
         // the axis follows the terrain, not the sea: a drive between twenty and sixty
         // metres would be a flat line on a scale that starts at zero
-        let pad = max(5, (ceiling - floor) * 0.15)
-        let low = floor - pad
+        let pad = max(5, (stats.ceiling - stats.floor) * 0.15)
+        let low = stats.floor - pad
         VStack(alignment: .leading, spacing: 8) {
             HStack {
                 Text("Elevation")
@@ -267,7 +291,7 @@ struct ElevationChart: View {
                         .font(.caption.weight(.medium).monospacedDigit())
                         .foregroundStyle(.brown)
                 } else {
-                    Text(verbatim: "↑ \(Fmt.altitude(climb.up))  ↓ \(Fmt.altitude(climb.down))  Δ \(net)")
+                    Text(verbatim: "↑ \(Fmt.altitude(stats.up))  ↓ \(Fmt.altitude(stats.down))  Δ \(net)")
                         .font(.caption.monospacedDigit())
                         .foregroundStyle(.secondary)
                 }
@@ -288,7 +312,7 @@ struct ElevationChart: View {
                         .lineStyle(StrokeStyle(lineWidth: 1))
                 }
             }
-            .chartYScale(domain: Units.altitude(low)...Units.altitude(ceiling + pad))
+            .chartYScale(domain: Units.altitude(low)...Units.altitude(stats.ceiling + pad))
             .chartYAxis {
                 AxisMarks(values: .automatic(desiredCount: 3))
             }

@@ -17,10 +17,7 @@ struct DashboardView: View {
     @State private var reachable = true
     @State private var marketingName: String?
     @State private var batteryHealth: BatteryHealth?
-    @State private var capacity: [CapacityReading] = []
-    @State private var levelTimes: [LevelTime] = []
     @State private var countries: [CountryStat] = []
-    @State private var detour: Double?
     @State private var batteryHeater = false
     @State private var packTemp: PackTemp?
 
@@ -60,7 +57,7 @@ struct DashboardView: View {
                 case let .software(version):
                     SoftwareView(api: api, carID: carID, current: version)
                 case .batteryHealth:
-                    BatteryHealthView(health: batteryHealth, readings: capacity, times: levelTimes)
+                    BatteryHealthView(health: batteryHealth, carID: carID)
                 case .countries:
                     CountriesView(countries: countries)
                 case .tyres:
@@ -70,7 +67,7 @@ struct DashboardView: View {
                 case let .range(lat, lon, km):
                     if let lat, let lon, let km, km > 0 {
                         RangeMapView(center: CLLocationCoordinate2D(latitude: lat, longitude: lon),
-                                     rangeKm: km, detour: detour ?? 1.4)
+                                     rangeKm: km, carID: carID)
                     } else {
                         ContentUnavailableView("No position yet", systemImage: "map")
                     }
@@ -118,6 +115,7 @@ struct DashboardView: View {
             }
             .refreshable {
                 ServerCheck.shared.forget()
+                await GrafanaClient.invalidateResponseCache()
                 await load()
             }
             .task { await load() }
@@ -137,26 +135,23 @@ struct DashboardView: View {
             reachable = false
             if status == nil { self.error = error.localizedDescription }
         }
+        guard !Task.isCancelled else { return }
         // additive, never blocking - falls back on the trim code if Grafana is out of reach
         let grafana = GrafanaClient(baseURL: grafanaURL)
-        // the queries run in parallel - otherwise the view opens before the answers land
+        // first batch: the light lookups the main card needs. the heavy history scans
+        // wait their turn so a slow single-core server is not hit by six at once
         async let name = grafana.marketingName(carID: carID)
-        async let health = grafana.batteryHealth(carID: carID)
-        async let curve = grafana.capacityReadings(carID: carID)
-        async let stays = grafana.levelTimes(carID: carID)
-        async let lands = grafana.countries(carID: carID)
-        async let factor = grafana.detourFactor(carID: carID)
-        // read every time: this one changes by the hour, the rest by the year
         async let heater = grafana.batteryHeaterNow(carID: carID)
         async let pack = TessiePackTemps.now(api: api, carID: carID, token: tessieToken)
         if marketingName == nil { marketingName = try? await name }
-        if batteryHealth == nil { batteryHealth = try? await health }
-        if capacity.isEmpty { capacity = (try? await curve) ?? [] }
-        if levelTimes.isEmpty { levelTimes = (try? await stays) ?? [] }
-        if countries.isEmpty { countries = (try? await lands) ?? [] }
-        if detour == nil { detour = try? await factor }
         batteryHeater = (try? await heater) ?? false
         packTemp = await pack
+        guard !Task.isCancelled else { return }
+        // second batch: one history scan at a time; the detail pages fetch the rest
+        // (capacity readings, level times, detour factor) only when opened
+        if batteryHealth == nil { batteryHealth = try? await grafana.batteryHealth(carID: carID) }
+        guard !Task.isCancelled else { return }
+        if countries.isEmpty { countries = (try? await grafana.countries(carID: carID)) ?? [] }
     }
 }
 

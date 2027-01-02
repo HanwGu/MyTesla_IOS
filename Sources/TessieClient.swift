@@ -12,9 +12,9 @@ struct TessieClient {
 
     private func get<T: Decodable>(_ path: String) async throws -> T {
         guard let url = URL(string: "https://api.tessie.com" + path) else { throw APIError.badURL }
-        var request = URLRequest(url: url)
+        var request = Net.request(url)
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-        let (data, response) = try await Net.session.data(for: request)
+        let (data, response) = try await Net.serverSession.data(for: request)
         if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
             throw APIError.http(http.statusCode)
         }

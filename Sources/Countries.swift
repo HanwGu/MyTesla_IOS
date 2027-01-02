@@ -63,23 +63,28 @@ extension GrafanaClient {
         select distinct drive_id::text from positions
         where car_id = \(carID) and battery_heater and drive_id is not null \(bound)
         """
-        let columns = try await textColumns(sql)
-        guard let ids = columns.first else { return [] }
-        return Set(ids.compactMap { $0.flatMap(Int.init) })
+        return try await ResponseCache.shared.value(for: cacheKey("heaterDrives", carID: carID, since: since)) {
+            let columns = try await self.textColumns(sql)
+            guard let ids = columns.first else { return Set<Int>() }
+            return Set(ids.compactMap { $0.flatMap(Int.init) })
+        }
     }
 
     // the charge rows get their heater mark the same way. the samples carry no
     // car of their own - that lives on the process
-    func heaterCharges(carID: Int) async throws -> Set<Int> {
+    func heaterCharges(carID: Int, since: Date? = nil) async throws -> Set<Int> {
         if demo { return Demo.heaterCharges }
+        let bound = since.map { "and c.start_date >= '\(Self.sqlDate($0))'" } ?? ""
         let sql = """
         select distinct s.charging_process_id::text from charges s
         join charging_processes c on c.id = s.charging_process_id
-        where c.car_id = \(carID) and s.battery_heater
+        where c.car_id = \(carID) and s.battery_heater \(bound)
         """
-        let columns = try await textColumns(sql)
-        guard let ids = columns.first else { return [] }
-        return Set(ids.compactMap { $0.flatMap(Int.init) })
+        return try await ResponseCache.shared.value(for: cacheKey("heaterCharges", carID: carID, since: since)) {
+            let columns = try await self.textColumns(sql)
+            guard let ids = columns.first else { return Set<Int>() }
+            return Set(ids.compactMap { $0.flatMap(Int.init) })
+        }
     }
 
     // climate is absent from the charge samples, but the positions logged through the
@@ -115,13 +120,15 @@ extension GrafanaClient {
         join charging_processes c on c.id = s.charging_process_id
         where c.car_id = \(carID) group by s.charging_process_id
         """
-        let columns = try await textColumns(sql)
-        guard columns.count == 2 else { return [:] }
-        var peaks: [Int: Double] = [:]
-        for (id, kw) in zip(columns[0], columns[1]) {
-            if let id = id.flatMap(Int.init), let kw = kw.flatMap(Double.init) { peaks[id] = kw }
+        return try await ResponseCache.shared.value(for: cacheKey("chargePeakPower", carID: carID)) {
+            let columns = try await self.textColumns(sql)
+            guard columns.count == 2 else { return [Int: Double]() }
+            var peaks: [Int: Double] = [:]
+            for (id, kw) in zip(columns[0], columns[1]) {
+                if let id = id.flatMap(Int.init), let kw = kw.flatMap(Double.init) { peaks[id] = kw }
+            }
+            return peaks
         }
-        return peaks
     }
 
     // a tyre's median per day: the readings move in steps of 0.1 bar and a single
@@ -159,32 +166,38 @@ extension GrafanaClient {
     // the car's own energy counter only goes back to zero when the cable comes out, so a
     // process whose first sample already counts energy began with the cable still in from
     // the one before. a fresh plug-in reads 0 to 0.4 by its first sample
-    func stillPluggedCharges(carID: Int) async throws -> Set<Int> {
+    func stillPluggedCharges(carID: Int, since: Date? = nil) async throws -> Set<Int> {
         if demo { return Demo.stillPluggedCharges }
+        let bound = since.map { "and c.start_date >= '\(Self.sqlDate($0))'" } ?? ""
         let sql = """
         select c.id::text from charging_processes c
         join lateral (
           select s.charge_energy_added from charges s
           where s.charging_process_id = c.id order by s.date limit 1
         ) first on true
-        where c.car_id = \(carID) and first.charge_energy_added > 0.5
+        where c.car_id = \(carID) and first.charge_energy_added > 0.5 \(bound)
         """
-        let columns = try await textColumns(sql)
-        guard let ids = columns.first else { return [] }
-        return Set(ids.compactMap { $0.flatMap(Int.init) })
+        return try await ResponseCache.shared.value(for: cacheKey("stillPluggedCharges", carID: carID, since: since)) {
+            let columns = try await self.textColumns(sql)
+            guard let ids = columns.first else { return Set<Int>() }
+            return Set(ids.compactMap { $0.flatMap(Int.init) })
+        }
     }
 
     // the charge list carries no usable level, so the cold starts are fetched the same way
-    func coldChargeStarts(carID: Int) async throws -> Set<Int> {
+    func coldChargeStarts(carID: Int, since: Date? = nil) async throws -> Set<Int> {
         if demo { return Demo.coldChargeStarts }
+        let bound = since.map { "and c.start_date >= '\(Self.sqlDate($0))'" } ?? ""
         let sql = """
         select c.id::text from charging_processes c
         join positions p on c.position_id = p.id
-        where c.car_id = \(carID) and p.battery_level > p.usable_battery_level
+        where c.car_id = \(carID) and p.battery_level > p.usable_battery_level \(bound)
         """
-        let columns = try await textColumns(sql)
-        guard let ids = columns.first else { return [] }
-        return Set(ids.compactMap { $0.flatMap(Int.init) })
+        return try await ResponseCache.shared.value(for: cacheKey("coldChargeStarts", carID: carID, since: since)) {
+            let columns = try await self.textColumns(sql)
+            guard let ids = columns.first else { return Set<Int>() }
+            return Set(ids.compactMap { $0.flatMap(Int.init) })
+        }
     }
 
     // the status feed says nothing about the battery heater, but TeslaMate stores a
