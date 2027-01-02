@@ -22,28 +22,36 @@ jobs:
           ref: custom
           fetch-depth: 0
           persist-credentials: false
-          ssh-key: ${{ secrets.MASTER_SYNC_DEPLOY_KEY }}
 
       - name: Mirror upstream main to master, then merge master into custom
         shell: bash
+        env:
+          SYNC_TOKEN: ${{ secrets.SYNC_TOKEN }}
         run: |
+          set -euo pipefail
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          # master is protected by a ruleset; the deploy key is the only bypass actor.
-          git remote set-url origin git@github.com:HanwGu/MyTesla_IOS.git
+
+          if [ -z "${SYNC_TOKEN:-}" ]; then
+            echo "::error::Repository secret SYNC_TOKEN is missing; cannot push master."
+            exit 1
+          fi
+
+          # master is protected by the protect-master ruleset; SYNC_TOKEN belongs to
+          # the allowed user and is the only non-human identity able to update it.
+          git remote set-url origin "https://x-access-token:${SYNC_TOKEN}@github.com/HanwGu/MyTesla_IOS.git"
           git remote add upstream https://github.com/mews-se/evlog-ios.git
           git fetch upstream main
 
-          # master must always point at the exact upstream/main commit.
+          # master is a pure mirror: always the exact upstream/main commit.
           git branch -f master upstream/main
           git push --force origin master
 
-          # Normal three-way merge. Never resolve conflicts implicitly in CI:
-          # master is already in sync, so a conflict stops here for a human to
-          # resolve locally and push custom.
+          # Plain three-way merge master -> custom. Conflicts are never resolved
+          # automatically here: the job fails and a human resolves them locally.
           git checkout custom
           if ! git merge --no-edit master; then
-            echo "::error::Merging master into custom has conflicts. master is in sync; resolve the conflict locally and push custom."
+            echo "::error::Merge conflict between master and custom. master is in sync; resolve locally, then push custom."
             git merge --abort || true
             exit 1
           fi
