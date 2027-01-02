@@ -1,4 +1,4 @@
-name: Sync upstream to master and custom
+name: Sync upstream to master
 
 on:
   schedule:
@@ -16,14 +16,13 @@ jobs:
   sync:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout custom
+      - name: Checkout
         uses: actions/checkout@v4
         with:
-          ref: custom
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Mirror upstream main to master, then merge master into custom
+      - name: Mirror upstream main to master
         shell: bash
         env:
           SYNC_TOKEN: ${{ secrets.SYNC_TOKEN }}
@@ -44,15 +43,6 @@ jobs:
           git fetch upstream main
 
           # master is a pure mirror: always the exact upstream/main commit.
+          # custom is never touched here; it follows master manually or via a PR.
           git branch -f master upstream/main
           git push --force origin master
-
-          # Plain three-way merge master -> custom. Conflicts are never resolved
-          # automatically here: the job fails and a human resolves them locally.
-          git checkout custom
-          if ! git merge --no-edit master; then
-            echo "::error::Merge conflict between master and custom. master is in sync; resolve locally, then push custom."
-            git merge --abort || true
-            exit 1
-          fi
-          git push origin custom
